@@ -808,6 +808,52 @@ mod tests {
     const VALID: &str = include_str!("../examples/kepler_period.es");
 
     #[test]
+    fn syntax_conformance_fixture_corpus_matches_expectations() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance");
+        let fixture_files = |directory: &str| {
+            let mut files = std::fs::read_dir(root.join(directory))
+                .expect("conformance fixture directory")
+                .map(|entry| entry.expect("fixture directory entry").path())
+                .filter(|path| path.extension().is_some_and(|extension| extension == "es"))
+                .collect::<Vec<_>>();
+            files.sort();
+            files
+        };
+
+        let accepted = fixture_files("accepted");
+        assert!(
+            !accepted.is_empty(),
+            "accepted conformance fixtures are required"
+        );
+        for path in accepted {
+            let source = fs::read_to_string(&path).expect("accepted fixture source");
+            parse_design(&source).unwrap_or_else(|error| {
+                panic!("accepted fixture {} failed: {error}", path.display())
+            });
+        }
+
+        let rejected = fixture_files("rejected");
+        assert!(
+            !rejected.is_empty(),
+            "rejected conformance fixtures are required"
+        );
+        for path in rejected {
+            let source = fs::read_to_string(&path).expect("rejected fixture source");
+            let expected = fs::read_to_string(path.with_extension("expect"))
+                .expect("rejected fixture expectation");
+            let error = parse_design(&source)
+                .expect_err("rejected conformance fixture must not be accepted");
+            assert!(
+                error.contains(expected.trim()),
+                "fixture {} expected diagnostic {:?}, got {:?}",
+                path.display(),
+                expected.trim(),
+                error
+            );
+        }
+    }
+
+    #[test]
     fn parses_the_reference_design_and_both_variants() {
         let design = parse_design(VALID).expect("valid design");
         assert_eq!(design.name, "KeplerPeriod");

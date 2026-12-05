@@ -64,6 +64,16 @@ A syntactically valid file is accepted as a `Design` only if all of these condit
 
 The pilot fixes the central body to Earth (`mu::EARTH`, with Earth's equatorial radius for the numerical adapter). That binding is part of this pilot's semantics, not a general property of `two_body` in a future language.
 
+## Declaration roles and evaluation order
+
+- `design` names one case; it does not imply a physical assumption.
+- `law` selects the model implemented by the adapters. Here `two_body` is a modeling assumption, not something the evaluator proves about reality.
+- `candidate` selects a fixed Rust adapter and its configuration. The two required candidates run in declaration order; neither is treated as ground truth.
+- Each `require` is a hard, conjunctive acceptance bound applied to every candidate's computed output. A violation rejects that candidate but does not remove its evidence row.
+- Solver outputs, invariants, and native work counters are run observations. They are tests/evidence, not formal proofs or independent experimental measurements.
+
+Version 0 has no syntax for external assumptions, empirical observations, probabilistic uncertainty, or optimization objectives. In particular, the pilot does not optimize or rank candidates; it reports measurements and applies only the declared hard requirements.
+
 ## Evaluation semantics
 
 Both candidates receive the same initial state constructed from the declared `a`, `e`, and `i`, with `raan`, `argp`, and true anomaly set to zero. The semi-latus rectum is computed as `p = a * (1 - e*e)`. The evaluator calls the pinned Helicity implementations:

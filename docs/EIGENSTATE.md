@@ -117,7 +117,7 @@ The run uses an unrounded period computed from the orbit parameters. The publish
 
 The remaining success criteria are:
 
-- **Semantic clarity:** the CLI now exercises multiple cases, a deliberate constraint rejection, and an induced solver non-convergence case; boundary/invalid physical-domain coverage and replay under Rust 1.83 remain to be tested.
+- **Semantic clarity:** the pilot grammar and parser agree on a small accepted/rejected fixture corpus, including domain boundaries and source-aware invalid-domain diagnostics. Broader orbital-regime coverage belongs to M3, not this syntax milestone.
 - **Useful selection:** establish a meaningful shared cost measure or keep the results explicitly incomparable; never manufacture a winner.
 - **Incremental value:** compared with a Rust-only baseline, catch a class of errors the baseline missed, make declared alternatives substantially easier to evaluate, or find a useful candidate the baseline workflow did not. Otherwise, simplify or stop.
 
@@ -138,4 +138,4 @@ The 4,000-light-year ambition remains a later test: the inspected source at the 
 
 **Milestone 0 — solver-space proof, not language spectacle: narrow pilot complete; evaluator expansion in progress.** The Rust runner parses one or more `.es` declarations, evaluates two pinned Helicity solvers per case, applies declared limits, and emits a versioned aggregate JSON report. Twelve tests pass locally on Rust 1.88.0; a two-case run yields four admissible candidate records, and a separate stricter run retains a passing universal-variable result beside a rejected Dormand–Prince result with a machine-readable reason. This demonstrates report aggregation, constraint-rejection retention, and a deliberately induced integrator no-progress result that leaves the peer candidate's evidence intact. It does not establish a general language, cross-platform reproducibility, or performance advantage.
 
-The next implementation increment is a Rust 1.83 validation run, stronger report provenance, and comparison against the equivalent Rust-only workflow. Keep the evaluator narrow until that comparison proves useful. Publish failures as well as wins; do not advance to a formal optimizer, custom backend, runtime mutation, or GPU compilation merely because the first parser runs.
+The next implementation increment is M2 CLI-level conformance for malformed inputs and no-admissible-candidate reports, followed by explicit aggregate outcome semantics and an equivalent Rust-only baseline. Keep the evaluator narrow until that comparison proves useful. Publish failures as well as wins; do not advance to a formal optimizer, custom backend, runtime mutation, or GPU compilation merely because the first parser runs.

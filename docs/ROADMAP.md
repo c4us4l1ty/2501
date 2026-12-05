@@ -24,27 +24,17 @@ Completion is not “the compiler can rewrite itself” or “the language can e
 
 **Built:** `eigenstate/` parses line-oriented `.es` declarations (multiple files per CLI invocation), pins Helicity at a fixed Git revision, and runs two existing Earth two-body solvers: universal-variable propagation and Dormand–Prince with `J2 = 0`.
 
-**Current evidence:** twenty Rust tests pass locally; parser whitespace/comments, candidate-argument order, duplicate declarations, domain rejection with source lines, missing declarations at EOF, two period-return cases, aggregate serialization, and a real integrator no-progress failure with peer-result retention are covered. A two-file CLI run yields two cases and four admissible candidate rows. A stricter second case demonstrated a retained passing candidate beside a rejected candidate with a recorded reason. A JSON report records source identity, the pinned kernel revision, inputs, limits, and method-specific counters. There is no wall-clock claim and no ranking of unlike counters.
+**Current evidence:** twenty-one Rust tests pass locally, including an eight-file syntax conformance corpus; parser whitespace/comments, candidate-argument order, duplicate declarations, domain rejection with source lines, missing declarations at EOF, two period-return cases, aggregate serialization, and a real integrator no-progress failure with peer-result retention are covered. A two-file CLI run yields two cases and four admissible candidate rows. A stricter second case demonstrated a retained passing candidate beside a rejected candidate with a recorded reason. A JSON report records source identity, the pinned kernel revision, inputs, limits, and method-specific counters. There is no wall-clock claim and no ranking of unlike counters.
 
-**Still open:** the pilot is not a general compiler, its syntax is provisional, and its value over Rust-only tests has not yet been demonstrated. Rust 1.88 was used locally; the declared Rust 1.83 minimum passes the Eigenstate CI workflow on the current branch.
+**Still open:** the pilot is not a general compiler, the v0.1 contract is limited to the current parser subset, and its value over Rust-only tests has not yet been demonstrated. Rust 1.88 was used locally; the declared Rust 1.83 minimum passes the Eigenstate CI workflow on the current branch.
 
 **Gate to proceed:** keep this case as a regression baseline; do not call the language useful or complete on the strength of this one example.
 
-### M1 — Freeze the v0 language contract · **CONFORMANCE EXPANDED; REVIEW IN PROGRESS**
+### M1 — Freeze the v0 language contract · **DONE FOR THE PILOT SUBSET**
 
-A first, explicitly pilot-scoped contract is written in [`SYNTAX-v0.1.md`](SYNTAX-v0.1.md). This increment aligned the grammar with parser behavior for ASCII horizontal whitespace, inline comments, and either candidate-argument order; domain and missing-declaration diagnostics now include source/EOF lines. Twenty tests cover key acceptance/rejection cases. Before treating the contract as stable or expanding the parser, continue conformance review for:
+The pilot-scoped contract is in [`SYNTAX-v0.1.md`](SYNTAX-v0.1.md). Its grammar now matches parser behavior for ASCII horizontal whitespace, comments, and either candidate-argument order. The document specifies declaration roles, evaluation order, units, hard requirements, and the boundary between observations/tests and proofs or external measurements. Domain and missing-declaration diagnostics carry source/EOF lines. Twenty-one tests pass, including an eight-file accepted/rejected syntax corpus. This closes M1 only for the current two-body pilot subset; it does not freeze the eventual Eigenstate language.
 
-- lexical rules, comments, identifiers, errors, and versioning;
-- the meaning and evaluation order of `design`, `law`, `candidate`, and `require`;
-- units and dimensional checking for every supported quantity;
-- how assumptions, hard constraints, empirical tests, and objectives differ;
-- deterministic semantics and which runtime/environment effects are forbidden or explicitly declared;
-- candidate identity, failure isolation, evidence provenance, and report schema;
-- how the language rejects unknown syntax or semantics rather than silently ignoring them.
-
-**Deliverables:** versioned grammar, AST model, diagnostics with source locations, conformance fixtures, and an explicit statement of what is a proof, a test, or a measurement.
-
-**Exit gate:** independent implementations or a parser plus a conformance suite agree on the same accepted/rejected declarations; invalid units and law/variation mismatches fail with actionable diagnostics. Keep the grammar small until this is true.
+**Exit evidence:** the parser and conformance fixtures agree on accepted/rejected declarations; wrong units, law/variation mismatches, duplicates, malformed syntax, and invalid domains fail with actionable source-aware diagnostics. Any new grammar construct reopens this contract review before implementation.
 
 ### M2 — Make the evaluator a real finite design-space engine · **FIRST CLI MATRIX IN PROGRESS**
 
@@ -148,4 +138,4 @@ The larger post-human vision remains a research horizon. It does not block a use
 
 ## Working order
 
-**Now:** M0 is complete as a narrow pilot; M1's pilot syntax contract is written and conformance work continues. M2 has its first CLI matrix/report increment, but candidate execution failure isolation and evidence completeness remain open. Finish those tests before broadening cases or advancing to M3/M4. Only later consider the unimplemented 4,000-light-year path (M5), extra backends (M6), or governed evolution (M7). M8 follows real use, not branding-first registration.
+**Now:** M0 and the pilot-scoped M1 contract are complete. Continue M2 by adding CLI-level fixtures for malformed input and no-admissible-candidate reports, then make the aggregate outcome semantics explicit and test them on Rust 1.83 CI. Do not broaden the orbital case matrix (M3) or start integration work (M4) until the full M2 exit gate is met. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work; M8 follows real use, not branding-first registration.
