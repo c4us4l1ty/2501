@@ -1,0 +1,35 @@
+{
+  "name": "eigenstate-language",
+  "displayName": "Eigenstate Language Support",
+  "description": "File association and syntax highlighting for Eigenstate .es design declarations.",
+  "version": "0.1.0",
+  "publisher": "project2501-local",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "eigenstate",
+        "aliases": [
+          "Eigenstate",
+          "eigenstate"
+        ],
+        "extensions": [
+          ".eigenstate"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "eigenstate",
+        "scopeName": "source.eigenstate",
+        "path": "./syntaxes/eigenstate.tmLanguage.json"
+      }
+    ]
+  }
+}

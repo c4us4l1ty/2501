@@ -1,0 +1,614 @@
+use helicity_astro::integrate::integrate_j2;
+use helicity_astro::{mu, period, Degeneracy, Elements, State, Vec3};
+use std::env;
+use std::fs;
+use std::process;
+
+const HELICITY_REV: &str = "632b182a0567fad219fbf9fc7b7b11abfe6243ae";
+
+#[derive(Clone, Debug, PartialEq)]
+enum CandidateSpec {
+    UniversalVariables,
+    DormandPrince54 { j2: f64, relative_tolerance: f64 },
+}
+
+#[derive(Clone, Debug, Default)]
+struct Limits {
+    energy_drift_relative: Option<f64>,
+    angular_momentum_drift_relative: Option<f64>,
+    position_return_error_km: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Design {
+    name: String,
+    law: String,
+    semi_major_axis_km: Option<f64>,
+    eccentricity: Option<f64>,
+    inclination_rad: Option<f64>,
+    elapsed_s: Option<f64>,
+    candidates: Vec<CandidateSpec>,
+    limits: Limits,
+}
+
+#[derive(Clone, Debug)]
+struct Metrics {
+    converged: bool,
+    finite: bool,
+    energy_drift_relative: f64,
+    angular_momentum_drift_relative: f64,
+    position_return_error_km: f64,
+    solver_disagreement_km: Option<f64>,
+    newton_iterations: Option<u32>,
+    newton_residual: Option<f64>,
+    accepted_steps: Option<u32>,
+    rejected_steps: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+struct ResultRow {
+    name: &'static str,
+    metrics: Metrics,
+    admissible: bool,
+}
+
+fn parse_number_and_unit(value: &str, expected_unit: &str, line: usize) -> Result<f64, String> {
+    let mut parts = value.split_whitespace();
+    let number = parts
+        .next()
+        .ok_or_else(|| format!("line {line}: expected a number followed by `{expected_unit}`"))?;
+    let unit = parts
+        .next()
+        .ok_or_else(|| format!("line {line}: missing unit `{expected_unit}`"))?;
+    if parts.next().is_some() || unit != expected_unit {
+        return Err(format!(
+            "line {line}: expected `<number> {expected_unit}`, got `{value}`"
+        ));
+    }
+    number
+        .parse::<f64>()
+        .map_err(|_| format!("line {line}: `{number}` is not a valid number"))
+}
+
+fn parse_dimensionless(value: &str, line: usize) -> Result<f64, String> {
+    let value = value.trim();
+    if value.split_whitespace().count() != 1 {
+        return Err(format!(
+            "line {line}: expected a dimensionless number, got `{value}`"
+        ));
+    }
+    value
+        .parse::<f64>()
+        .map_err(|_| format!("line {line}: `{value}` is not a valid number"))
+}
+
+fn parse_candidate(value: &str, line: usize) -> Result<CandidateSpec, String> {
+    let value = value.trim();
+    if value == "universal_variables" {
+        return Ok(CandidateSpec::UniversalVariables);
+    }
+    let Some(args) = value
+        .strip_prefix("dormand_prince54(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return Err(format!(
+            "line {line}: unknown candidate `{value}`; v0 accepts `universal_variables` or `dormand_prince54(...)`"
+        ));
+    };
+
+    let mut j2 = None;
+    let mut relative_tolerance = None;
+    for arg in args.split(',') {
+        let (key, raw) = arg
+            .split_once('=')
+            .ok_or_else(|| format!("line {line}: expected `key=value` in candidate arguments"))?;
+        let number = parse_dimensionless(raw, line)?;
+        match key.trim() {
+            "j2" if j2.is_none() => j2 = Some(number),
+            "relative_tolerance" if relative_tolerance.is_none() => {
+                relative_tolerance = Some(number)
+            }
+            "j2" | "relative_tolerance" => {
+                return Err(format!("line {line}: duplicate `{}` argument", key.trim()))
+            }
+            unknown => {
+                return Err(format!(
+                    "line {line}: unknown candidate argument `{unknown}`"
+                ))
+            }
+        }
+    }
+    let j2 = j2.ok_or_else(|| format!("line {line}: missing `j2` argument"))?;
+    let relative_tolerance = relative_tolerance
+        .ok_or_else(|| format!("line {line}: missing `relative_tolerance` argument"))?;
+    if j2 != 0.0 {
+        return Err(format!(
+            "line {line}: this design declares the `two_body` law; the numerical candidate must use `j2=0.0`"
+        ));
+    }
+    if !relative_tolerance.is_finite() || relative_tolerance <= 0.0 {
+        return Err(format!(
+            "line {line}: relative_tolerance must be finite and positive"
+        ));
+    }
+    Ok(CandidateSpec::DormandPrince54 {
+        j2,
+        relative_tolerance,
+    })
+}
+
+fn parse_design(source: &str) -> Result<Design, String> {
+    let mut design = Design::default();
+    let mut saw_header = false;
+    let mut saw_end = false;
+    let mut seen = Vec::<String>::new();
+
+    for (index, raw_line) in source.lines().enumerate() {
+        let line_no = index + 1;
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if saw_end {
+            return Err(format!("line {line_no}: content after `end`"));
+        }
+        if !saw_header {
+            let Some(name) = line.strip_prefix("design ") else {
+                return Err(format!(
+                    "line {line_no}: file must begin with `design <name>`"
+                ));
+            };
+            if name.trim().is_empty()
+                || name.split_whitespace().count() != 1
+                || !name
+                    .trim()
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '_')
+            {
+                return Err(format!(
+                    "line {line_no}: design name must be an ASCII identifier"
+                ));
+            }
+            design.name = name.trim().to_owned();
+            saw_header = true;
+            continue;
+        }
+        if line == "end" {
+            saw_end = true;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("law: ") {
+            if !design.law.is_empty() {
+                return Err(format!("line {line_no}: duplicate law declaration"));
+            }
+            design.law = rest.trim().to_owned();
+            if design.law != "two_body" {
+                return Err(format!(
+                    "line {line_no}: v0 supports only the `two_body` law, got `{}`",
+                    design.law
+                ));
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("candidate: ") {
+            let candidate = parse_candidate(rest, line_no)?;
+            if design.candidates.contains(&candidate) {
+                return Err(format!("line {line_no}: duplicate candidate `{rest}`"));
+            }
+            design.candidates.push(candidate);
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("require: ") {
+            let Some((key, raw_value)) = rest.split_once("<=") else {
+                return Err(format!("line {line_no}: requirement must use `<=`"));
+            };
+            let value = parse_dimensionless(raw_value, line_no)?;
+            if !value.is_finite() || value <= 0.0 {
+                return Err(format!(
+                    "line {line_no}: requirement bound must be finite and positive"
+                ));
+            }
+            let slot = match key.trim() {
+                "energy_drift_relative" => &mut design.limits.energy_drift_relative,
+                "angular_momentum_drift_relative" => {
+                    &mut design.limits.angular_momentum_drift_relative
+                }
+                "position_return_error_km" => &mut design.limits.position_return_error_km,
+                unknown => return Err(format!("line {line_no}: unknown requirement `{unknown}`")),
+            };
+            if slot.replace(value).is_some() {
+                return Err(format!(
+                    "line {line_no}: duplicate requirement `{}`",
+                    key.trim()
+                ));
+            }
+            continue;
+        }
+
+        let Some((key, raw_value)) = line.split_once(':') else {
+            return Err(format!(
+                "line {line_no}: expected a declaration or `key: value`"
+            ));
+        };
+        let key = key.trim();
+        if seen.iter().any(|item| item == key) {
+            return Err(format!("line {line_no}: duplicate field `{key}`"));
+        }
+        seen.push(key.to_owned());
+        match key {
+            "a" => {
+                design.semi_major_axis_km =
+                    Some(parse_number_and_unit(raw_value.trim(), "km", line_no)?)
+            }
+            "e" => design.eccentricity = Some(parse_dimensionless(raw_value, line_no)?),
+            "i" => {
+                design.inclination_rad =
+                    Some(parse_number_and_unit(raw_value.trim(), "rad", line_no)?)
+            }
+            "elapsed" => {
+                design.elapsed_s = Some(parse_number_and_unit(raw_value.trim(), "s", line_no)?)
+            }
+            _ => return Err(format!("line {line_no}: unknown field `{key}`")),
+        }
+    }
+
+    if !saw_header || !saw_end {
+        return Err("design must have a `design <name>` header and a final `end`".to_owned());
+    }
+    if design.law != "two_body" {
+        return Err("design is missing `law: two_body`".to_owned());
+    }
+    let a = design.semi_major_axis_km.ok_or("design is missing `a`")?;
+    let e = design.eccentricity.ok_or("design is missing `e`")?;
+    let i = design.inclination_rad.ok_or("design is missing `i`")?;
+    let elapsed = design.elapsed_s.ok_or("design is missing `elapsed`")?;
+    if !a.is_finite() || a <= 0.0 {
+        return Err("semi-major axis must be finite and positive".to_owned());
+    }
+    if !e.is_finite() || !(0.0..1.0).contains(&e) {
+        return Err("the initial v0 orbit must be elliptic: 0 <= e < 1".to_owned());
+    }
+    if !i.is_finite() || !(0.0..=core::f64::consts::PI).contains(&i) {
+        return Err("inclination must be finite and in [0, pi] radians".to_owned());
+    }
+    if !elapsed.is_finite() || elapsed <= 0.0 {
+        return Err("elapsed time must be finite and positive".to_owned());
+    }
+    let universal_count = design
+        .candidates
+        .iter()
+        .filter(|candidate| matches!(candidate, CandidateSpec::UniversalVariables))
+        .count();
+    let dopri_count = design
+        .candidates
+        .iter()
+        .filter(|candidate| matches!(candidate, CandidateSpec::DormandPrince54 { .. }))
+        .count();
+    if universal_count != 1 || dopri_count != 1 || design.candidates.len() != 2 {
+        return Err(
+            "the v0 solver comparison requires exactly one `universal_variables` and one `dormand_prince54` candidate"
+                .to_owned(),
+        );
+    }
+    if design.limits.energy_drift_relative.is_none()
+        || design.limits.angular_momentum_drift_relative.is_none()
+        || design.limits.position_return_error_km.is_none()
+    {
+        return Err("design must declare all three v0 requirements".to_owned());
+    }
+    Ok(design)
+}
+
+fn initial_state(design: &Design) -> State {
+    let a = design.semi_major_axis_km.expect("validated design");
+    let e = design.eccentricity.expect("validated design");
+    Elements {
+        p: a * (1.0 - e * e),
+        e,
+        i: design.inclination_rad.expect("validated design"),
+        raan: 0.0,
+        argp: 0.0,
+        nu: 0.0,
+        degeneracy: Degeneracy::default(),
+    }
+    .to_state(mu::EARTH)
+}
+
+fn vector_distance(a: Vec3, b: Vec3) -> f64 {
+    (a - b).norm()
+}
+
+fn finite_state(state: State) -> bool {
+    [
+        state.r.x, state.r.y, state.r.z, state.v.x, state.v.y, state.v.z,
+    ]
+    .iter()
+    .all(|value| value.is_finite())
+}
+
+fn assess(initial: State, output: State, converged: bool) -> Metrics {
+    let initial_energy = initial.specific_energy(mu::EARTH);
+    let final_energy = output.specific_energy(mu::EARTH);
+    let initial_h = initial.angular_momentum().norm();
+    let final_h = output.angular_momentum().norm();
+    Metrics {
+        converged,
+        finite: finite_state(output),
+        energy_drift_relative: ((final_energy - initial_energy) / initial_energy).abs(),
+        angular_momentum_drift_relative: ((final_h - initial_h) / initial_h).abs(),
+        position_return_error_km: vector_distance(output.r, initial.r),
+        solver_disagreement_km: None,
+        newton_iterations: None,
+        newton_residual: None,
+        accepted_steps: None,
+        rejected_steps: None,
+    }
+}
+
+fn admissible(metrics: &Metrics, limits: &Limits) -> bool {
+    metrics.converged
+        && metrics.finite
+        && metrics.energy_drift_relative <= limits.energy_drift_relative.expect("validated")
+        && metrics.angular_momentum_drift_relative
+            <= limits.angular_momentum_drift_relative.expect("validated")
+        && metrics.position_return_error_km <= limits.position_return_error_km.expect("validated")
+}
+
+fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
+    let initial = initial_state(design);
+    let elapsed = design.elapsed_s.expect("validated design");
+    let mut rows = Vec::new();
+    let mut outputs = Vec::new();
+
+    for candidate in &design.candidates {
+        let (name, output, metrics) = match *candidate {
+            CandidateSpec::UniversalVariables => {
+                let result = helicity_astro::propagate(&initial, elapsed, mu::EARTH);
+                let mut metrics = assess(initial, result.state, !result.unconverged);
+                metrics.newton_iterations = Some(result.iterations);
+                metrics.newton_residual = Some(result.residual);
+                if result.overflowed {
+                    metrics.finite = false;
+                }
+                ("universal_variables", result.state, metrics)
+            }
+            CandidateSpec::DormandPrince54 {
+                j2,
+                relative_tolerance,
+            } => {
+                match integrate_j2(
+                    &initial,
+                    elapsed,
+                    mu::EARTH,
+                    j2,
+                    helicity_astro::radius::EARTH,
+                    relative_tolerance,
+                ) {
+                    Some(result) => {
+                        let mut metrics = assess(initial, result.state, true);
+                        metrics.accepted_steps = Some(result.accepted);
+                        metrics.rejected_steps = Some(result.rejected);
+                        ("dormand_prince54", result.state, metrics)
+                    }
+                    None => {
+                        let failed = State::new(
+                            Vec3::new(f64::NAN, f64::NAN, f64::NAN),
+                            Vec3::new(f64::NAN, f64::NAN, f64::NAN),
+                        );
+                        let metrics = Metrics {
+                            converged: false,
+                            finite: false,
+                            energy_drift_relative: f64::NAN,
+                            angular_momentum_drift_relative: f64::NAN,
+                            position_return_error_km: f64::NAN,
+                            solver_disagreement_km: None,
+                            newton_iterations: None,
+                            newton_residual: None,
+                            accepted_steps: None,
+                            rejected_steps: None,
+                        };
+                        ("dormand_prince54", failed, metrics)
+                    }
+                }
+            }
+        };
+        outputs.push((name, output));
+        rows.push(ResultRow {
+            name,
+            admissible: admissible(&metrics, &design.limits),
+            metrics,
+        });
+    }
+
+    let universal = outputs
+        .iter()
+        .find(|(name, _)| *name == "universal_variables")
+        .map(|(_, state)| *state)
+        .ok_or_else(|| "the v0 pilot requires `universal_variables`".to_owned())?;
+    let dopri = outputs
+        .iter()
+        .find(|(name, _)| *name == "dormand_prince54")
+        .map(|(_, state)| *state)
+        .ok_or_else(|| "the v0 pilot requires `dormand_prince54`".to_owned())?;
+    let disagreement = vector_distance(universal.r, dopri.r);
+    for row in &mut rows {
+        row.metrics.solver_disagreement_km = Some(disagreement);
+    }
+    Ok(rows)
+}
+
+fn json_report(design: &Design, rows: &[ResultRow], source: &str) -> String {
+    let source_fingerprint = fnv1a64(source.as_bytes());
+    let mut out = format!(
+        "{{\n  \"schema\": \"eigenstate-orbit-report-v0\",\n  \"design\": \"{}\",\n  \"source_fingerprint_fnv1a64\": \"{source_fingerprint:016x}\",\n  \"reference\": {{\"repository\": \"c4us4l1ty/odderon\", \"revision\": \"{HELICITY_REV}\"}},\n  \"law\": \"two_body\",\n  \"body\": \"Earth\",\n  \"input\": {{\"semi_major_axis_km\":{},\"eccentricity\":{},\"inclination_rad\":{},\"elapsed_s\":{}}},\n  \"requirements\": {{\"energy_drift_relative\":{},\"angular_momentum_drift_relative\":{},\"position_return_error_km\":{}}},\n  \"cost_note\": \"Method-specific counters only; no cross-method rank or wall-clock claim\",\n  \"candidates\": [\n",
+        design.name,
+        json_number(design.semi_major_axis_km.expect("validated")),
+        json_number(design.eccentricity.expect("validated")),
+        json_number(design.inclination_rad.expect("validated")),
+        json_number(design.elapsed_s.expect("validated")),
+        json_number(design.limits.energy_drift_relative.expect("validated")),
+        json_number(design.limits.angular_momentum_drift_relative.expect("validated")),
+        json_number(design.limits.position_return_error_km.expect("validated")),
+    );
+    for (index, row) in rows.iter().enumerate() {
+        let m = &row.metrics;
+        let comma = if index + 1 == rows.len() { "" } else { "," };
+        out.push_str(&format!(
+            "    {{\"name\":\"{}\",\"admissible\":{},\"converged\":{},\"finite\":{},\"energy_drift_relative\":{},\"angular_momentum_drift_relative\":{},\"position_return_error_km\":{},\"solver_disagreement_km\":{},\"newton_iterations\":{},\"newton_residual\":{},\"accepted_steps\":{},\"rejected_steps\":{}}}{comma}\n",
+            row.name,
+            row.admissible,
+            m.converged,
+            m.finite,
+            json_number(m.energy_drift_relative),
+            json_number(m.angular_momentum_drift_relative),
+            json_number(m.position_return_error_km),
+            optional_float(m.solver_disagreement_km),
+            optional_u32(m.newton_iterations),
+            optional_float(m.newton_residual),
+            optional_u32(m.accepted_steps),
+            optional_u32(m.rejected_steps),
+        ));
+    }
+    out.push_str("  ]\n}\n");
+    out
+}
+
+fn json_number(value: f64) -> String {
+    if value.is_finite() {
+        format!("{value:.17e}")
+    } else {
+        "null".to_owned()
+    }
+}
+
+fn optional_float(value: Option<f64>) -> String {
+    value.map_or_else(|| "null".to_owned(), json_number)
+}
+
+fn optional_u32(value: Option<u32>) -> String {
+    value.map_or_else(|| "null".to_owned(), |v| v.to_string())
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn run() -> Result<(), String> {
+    let path = env::args()
+        .nth(1)
+        .unwrap_or_else(|| "examples/kepler_period.es".to_owned());
+    let source = fs::read_to_string(&path).map_err(|error| format!("{path}: {error}"))?;
+    let design = parse_design(&source)?;
+    let rows = evaluate(&design)?;
+
+    println!("design: {}", design.name);
+    println!("law: {} (Earth, km, s)", design.law);
+    println!(
+        "period: {:.9} s",
+        period(design.semi_major_axis_km.unwrap(), mu::EARTH)
+    );
+    println!("candidate work counters are method-specific; they are not ranked against each other");
+    for row in &rows {
+        println!(
+            "{}: {} | energy drift {:.3e} | angular-momentum drift {:.3e} | return error {:.6e} km | Newton iterations {:?} | DOPRI accepted/rejected {:?}/{:?}",
+            row.name,
+            if row.admissible { "ADMISSIBLE" } else { "REJECTED" },
+            row.metrics.energy_drift_relative,
+            row.metrics.angular_momentum_drift_relative,
+            row.metrics.position_return_error_km,
+            row.metrics.newton_iterations,
+            row.metrics.accepted_steps,
+            row.metrics.rejected_steps,
+        );
+    }
+    let report = json_report(&design, &rows, &source);
+    let report_path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("eigenstate-report.json");
+    fs::write(&report_path, report)
+        .map_err(|error| format!("could not write {}: {error}", report_path.display()))?;
+    println!("report: {}", report_path.display());
+    if rows.iter().any(|row| !row.admissible) {
+        return Err("one or more declared candidates failed the design constraints".to_owned());
+    }
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("eigenstate: {error}");
+        process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID: &str = include_str!("../examples/kepler_period.es");
+
+    #[test]
+    fn parses_the_reference_design_and_both_variants() {
+        let design = parse_design(VALID).expect("valid design");
+        assert_eq!(design.name, "KeplerPeriod");
+        assert_eq!(design.candidates.len(), 2);
+        assert_eq!(design.semi_major_axis_km, Some(9800.0));
+        assert_eq!(design.eccentricity, Some(0.30));
+    }
+
+    #[test]
+    fn rejects_a_dimensionally_wrong_length() {
+        let invalid = VALID.replace("a: 9800 km", "a: 9800 m");
+        assert!(parse_design(&invalid)
+            .unwrap_err()
+            .contains("expected `<number> km`"));
+    }
+
+    #[test]
+    fn rejects_nonzero_j2_under_the_two_body_law() {
+        let invalid = VALID.replace("j2=0.0", "j2=1e-3");
+        assert!(parse_design(&invalid)
+            .unwrap_err()
+            .contains("two_body` law"));
+    }
+
+    #[test]
+    fn rejects_unknown_variations_instead_of_ignoring_them() {
+        let invalid = VALID.replace("universal_variables", "magic_infinite_solver");
+        assert!(parse_design(&invalid)
+            .unwrap_err()
+            .contains("unknown candidate"));
+    }
+
+    #[test]
+    fn both_existing_solvers_meet_the_declared_reference_case() {
+        let design = parse_design(VALID).expect("valid design");
+        let rows = evaluate(&design).expect("evaluation succeeds");
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.admissible), "{rows:#?}");
+        assert!(rows
+            .iter()
+            .any(|row| row.metrics.newton_iterations.is_some()));
+        assert!(rows.iter().any(|row| row.metrics.accepted_steps.is_some()));
+        assert!(rows.iter().all(|row| {
+            row.metrics
+                .solver_disagreement_km
+                .is_some_and(|error| error.is_finite())
+        }));
+    }
+
+    #[test]
+    fn an_overly_strict_position_constraint_rejects_both_candidates() {
+        let constrained = VALID.replace(
+            "position_return_error_km <= 1e-3",
+            "position_return_error_km <= 1e-12",
+        );
+        let design = parse_design(&constrained).expect("syntactically valid stricter design");
+        let rows = evaluate(&design).expect("both candidates execute");
+        assert!(rows.iter().all(|row| !row.admissible), "{rows:#?}");
+    }
+}

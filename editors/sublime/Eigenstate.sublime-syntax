@@ -1,0 +1,30 @@
+%YAML 1.2
+---
+name: Eigenstate
+file_extensions:
+  - eigenstate
+scope: source.eigenstate
+contexts:
+  main:
+    - include: comments
+    - match: '\b(design|law|candidate|require|end)\b'
+      scope: keyword.control.eigenstate
+    - match: '\btwo_body\b'
+      scope: constant.language.eigenstate
+    - match: '\b(universal_variables|dormand_prince54)\b'
+      scope: support.function.eigenstate
+    - match: '\b(j2|relative_tolerance)\b'
+      scope: variable.parameter.eigenstate
+    - match: '^\s*(a|e|i|elapsed|energy_drift_relative|angular_momentum_drift_relative|position_return_error_km)(?=\s*:)'
+      scope: variable.parameter.eigenstate
+    - match: '\b(km|rad|s)\b'
+      scope: keyword.other.unit.eigenstate
+    - match: '(?<![A-Za-z_])[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?'
+      scope: constant.numeric.eigenstate
+    - match: '<=|=|:|,|\.'
+      scope: keyword.operator.eigenstate
+    - match: '[()]'
+      scope: punctuation.section.block.eigenstate
+  comments:
+    - match: '#.*$'
+      scope: comment.line.number-sign.eigenstate

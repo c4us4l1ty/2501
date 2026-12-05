@@ -1,0 +1,12 @@
+[package]
+name = "eigenstate-orbit-lab"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.83"
+license = "MIT OR Apache-2.0"
+description = "First Eigenstate design-space evaluator, grounded in Helicity's orbital kernel"
+
+[dependencies]
+helicity-astro = { git = "https://github.com/c4us4l1ty/odderon.git", rev = "632b182a0567fad219fbf9fc7b7b11abfe6243ae" }
+
+[workspace]

@@ -1,1 +1,31 @@
-# 2501
+# Project 2501
+
+Project 2501 explores a long-horizon vision for adaptive computational systems. The immediate engineering track is **Eigenstate**, a Rust-built programming-language experiment for describing and exploring consequential implementation choices under explicit correctness and resource constraints.
+
+## Start here
+
+- [Eigenstate design brief](docs/EIGENSTATE.md) — the working v0.1 thesis, boundaries, first use case, and proof plan.
+- [Eigenstate completion roadmap](docs/ROADMAP.md) — staged milestones, exit gates, and a definition of v1 completion. The first proof case is a solver comparison grounded in Helicity's existing Rust orbital kernel.
+- [Original project vision](Brainstrom/IDEA.md) — the broader speculative research vision; it is not a specification of an implemented system.
+- [Editor support and registration status](editors/README.md) — local file associations, the `.es` collision, and the conditions for a future Linguist contribution.
+
+## Current status
+
+A first, deliberately narrow Rust proof-of-concept exists in [`eigenstate/`](eigenstate/): it parses one `.es` design declaration, evaluates two existing Helicity orbital solvers against declared checks, and writes a JSON evidence report. This is **not yet a general-purpose compiler or language**. No speedup is claimed; the first run compares correctness and method-specific work counters only.
+
+Run it with:
+
+```sh
+cd eigenstate
+cargo test --locked
+cargo run --locked -- examples/kepler_period.es
+```
+
+To open the interactive browser lab on port 8080:
+
+```sh
+cd eigenstate
+node web/serve.mjs
+```
+
+The runner pins the Helicity source revision in `Cargo.toml`/`Cargo.lock` so the experiment is reproducible.
