@@ -26,7 +26,7 @@ Completion is not “the compiler can rewrite itself” or “the language can e
 
 **Current evidence:** twelve Rust tests pass locally; two period-return fixtures, parser rejection cases, aggregate serialization, an over-strict constraint, and a real integrator no-progress failure with peer-result retention are covered. A two-file CLI run yields two cases and four admissible candidate rows. A stricter second case demonstrated a retained passing candidate beside a rejected candidate with a recorded reason. A JSON report records source identity, the pinned kernel revision, inputs, limits, and method-specific counters. There is no wall-clock claim and no ranking of unlike counters.
 
-**Still open:** the pilot is not a general compiler, its syntax is provisional, and its value over Rust-only tests has not yet been demonstrated. Rust 1.88 was used locally; the declared Rust 1.83 minimum still needs a pinned CI run.
+**Still open:** the pilot is not a general compiler, its syntax is provisional, and its value over Rust-only tests has not yet been demonstrated. Rust 1.88 was used locally; the declared Rust 1.83 minimum passed the Eigenstate CI workflow on run `47547169710`.
 
 **Gate to proceed:** keep this case as a regression baseline; do not call the language useful or complete on the strength of this one example.
 
@@ -48,7 +48,7 @@ A first, explicitly pilot-scoped contract is now written in [`SYNTAX-v0.1.md`](S
 
 ### M2 — Make the evaluator a real finite design-space engine · **FIRST CLI MATRIX IN PROGRESS**
 
-The CLI now accepts multiple independent `.es` files as a finite case matrix. Candidate execution records per-candidate rejection reasons and keeps failed numerical outputs as JSON `null` metrics instead of dropping the row. Regression fixture `tests/fixtures/dopri_nonconvergent.es` exercises an actual Dormand–Prince no-progress result while preserving the universal-variable candidate's admissible outcome. This is a first increment, not a complete evaluator architecture: the declaration still fixes two adapters and there are no explicit refused/unsupported states. The report now includes compiler/target identity plus adapter paths and candidate parameters. The new minimum-toolchain workflow is configured for Rust 1.83; its remote run must pass before claiming that toolchain is validated.
+The CLI now accepts multiple independent `.es` files as a finite case matrix. Candidate execution records per-candidate rejection reasons and keeps failed numerical outputs as JSON `null` metrics instead of dropping the row. Regression fixture `tests/fixtures/dopri_nonconvergent.es` exercises an actual Dormand–Prince no-progress result while preserving the universal-variable candidate's admissible outcome. This is a first increment, not a complete evaluator architecture: the declaration still fixes two adapters and there are no explicit refused/unsupported states. The report now includes compiler/target identity plus adapter paths and candidate parameters. The minimum-toolchain workflow passed on Rust 1.83 in run `47547169710`; cross-platform behavior remains untested.
 
 **Deliverables:**
 
