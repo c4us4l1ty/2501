@@ -81,7 +81,7 @@ async function runEvaluator(source) {
       try {
         report = JSON.parse(await readFile(reportPath, 'utf8'));
       } catch {
-        // A parse/validation failure occurs before an evidence report can be produced.
+        // Startup or report-write failures may occur before an evidence report exists.
       }
       if (code === 0 && report) {
         finish({ status: 200, report, stdout: stdout.trim() });

@@ -50,4 +50,19 @@ jobs:
               assert by_name["universal_variables"]["parameters"] == {}
               config = by_name["dormand_prince54"]["parameters"]
               assert config == {"j2": 0.0, "relative_tolerance": 1e-12}
+      - name: Typed input-outcome report smoke test
+        run: |
+          if cargo run --locked -- tests/conformance/rejected/unsupported_law.es tests/conformance/rejected/refused_domain.es tests/conformance/rejected/wrong_length_unit.es; then
+            echo "expected input issues to produce a nonzero exit" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          with open("eigenstate-report.json", encoding="utf-8") as source:
+              report = json.load(source)
+          assert report["outcome"] == "unsupported"
+          assert [case["outcome"] for case in report["cases"]] == [
+              "unsupported", "refused", "malformed_input"
+          ]
+          assert all(case["candidates"] == [] for case in report["cases"])
           PY
