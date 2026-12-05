@@ -22,7 +22,11 @@ function showError(message) {
 }
 
 function renderReport(report) {
-  const rows = report.candidates ?? [];
+  const cases = report.cases ?? [report];
+  const rows = cases.flatMap((caseReport) => (caseReport.candidates ?? []).map((row) => ({
+    ...row,
+    caseName: caseReport.design ?? report.design ?? 'case',
+  })));
   const admissible = rows.filter((row) => row.admissible).length;
   resultBadge.textContent = `${admissible}/${rows.length} ADMISSIBLE`;
   resultBadge.className = `status-badge ${admissible === rows.length ? 'pass' : 'fail'}`;
@@ -42,7 +46,7 @@ function renderReport(report) {
       ['DOPRI accept / reject', row.accepted_steps === null ? '—' : `${row.accepted_steps} / ${row.rejected_steps}`],
     ];
     card.innerHTML = `<div class="candidate-top"><span class="candidate-name"></span><span class="candidate-status"></span></div><div class="metric-grid"></div>`;
-    card.querySelector('.candidate-name').textContent = row.name;
+    card.querySelector('.candidate-name').textContent = `${row.caseName} · ${row.name}`;
     card.querySelector('.candidate-status').textContent = row.admissible ? 'MEETS CONSTRAINTS' : 'REJECTED';
     const grid = card.querySelector('.metric-grid');
     for (const [label, value] of metrics) {
@@ -56,18 +60,27 @@ function renderReport(report) {
       cell.append(labelNode, valueNode);
       grid.append(cell);
     }
+    if (row.rejection_reasons?.length) {
+      const reasons = document.createElement('p');
+      reasons.className = 'rejection-reasons';
+      reasons.textContent = row.rejection_reasons.join('; ');
+      card.append(reasons);
+    }
     candidateList.append(card);
   }
 
-  const requirements = report.requirements ?? {};
+  const firstCase = cases[0] ?? report;
+  const allFingerprints = cases.map((item) => item.source_fingerprint_fnv1a64).filter(Boolean);
+  const requirements = firstCase.requirements ?? {};
   evidenceContent.classList.remove('empty-evidence');
   evidenceContent.innerHTML = '';
   const evidence = [
-    ['Source fingerprint', report.source_fingerprint_fnv1a64],
+    ['Case count', String(cases.length)],
+    ['Source fingerprints', allFingerprints.join(', ') || '—'],
     ['Kernel revision', report.reference?.revision],
-    ['Case', `${report.input?.semi_major_axis_km} km · e=${report.input?.eccentricity} · ${report.input?.elapsed_s} s`],
+    ['First case', `${firstCase.input?.semi_major_axis_km} km · e=${firstCase.input?.eccentricity} · ${firstCase.input?.elapsed_s} s`],
     ['Position bound', `${requirements.position_return_error_km} km`],
-    ['Model', `${report.law} / ${report.body}`],
+    ['Model', `${firstCase.law} / ${firstCase.body}`],
     ['Cost interpretation', 'Counters only; no timing'],
   ];
   for (const [label, value] of evidence) {

@@ -93,21 +93,21 @@ Its potential leverage is narrower and more defensible: make a carefully selecte
 
 The compiler and tooling are being written in Rust. The first executable slice lives in [`eigenstate/`](../eigenstate/):
 
-- `examples/kepler_period.es` is a small line-oriented design declaration for one Earth two-body reference case.
-- `src/main.rs` parses the declaration, checks its units and domain, dispatches two named solver adapters, evaluates the declared constraints, and writes `eigenstate-report.json`.
+- `examples/kepler_period.es` and `examples/low_eccentricity_return.es` are small line-oriented design declarations for two Earth two-body cases.
+- `src/main.rs` parses one or more declarations, checks their units and domain, dispatches two named solver adapters per case, evaluates the declared constraints, and writes a versioned aggregate `eigenstate-report.json`.
 - `Cargo.toml` and `Cargo.lock` pin the exact Helicity source revision used by the adapter.
 
 This is deliberately **not yet a general compiler**. The parser only knows this pilot's two-body schema; the candidate implementations remain in the pinned Rust library. It does not synthesize or mutate code, prove arbitrary invariants, rank incomparable cost counters, or emit a second backend. The parser rejects unknown candidates, wrong units, and a nonzero `J2` under the `two_body` law rather than silently accepting them.
 
-The next language step is not to add keywords for their own sake. It is to test whether the declaration can represent multiple cases and constraints cleanly, and whether the evaluator can preserve candidate-specific failures and evidence without embedding the Helicity algorithms in the language implementation. A later backend may target Rust/WASM; GPU targets require a separate compatibility and measurement decision.
+The CLI can now form a finite matrix from multiple independent `.es` files. Candidate-level constraint rejection is retained alongside passing siblings with explicit reasons; the report schema includes a cases array and maps unavailable numeric measurements to JSON `null`. This is not yet reusable case-set syntax. A regression fixture with a deliberately unattainable integration tolerance exercises solver non-convergence and verifies that the sibling solver result remains in the report. A later backend may target Rust/WASM; GPU targets require a separate compatibility and measurement decision.
 
 ## 8. Falsifiable success criteria and first result
 
 The first executable slice now exercises several criteria, but it does **not** yet establish Eigenstate's incremental value:
 
-- **Constraint enforcement — demonstrated narrowly:** six Rust tests pass, including rejection of a length with the wrong unit, a nonzero `J2` under the two-body law, an unknown candidate, and a syntactically valid design whose return-error bound rejects both implementations. These are parser/evaluator checks, not general proofs.
-- **Candidate execution — demonstrated on one case:** both pinned Helicity solvers run for the same declared orbit and satisfy its current limits.
-- **Evidence — emitted:** the runner writes JSON containing the `.es` source fingerprint, pinned Helicity revision, input values, constraints, candidate status, residuals, and method-specific work counters.
+- **Constraint enforcement — demonstrated narrowly:** twelve Rust tests pass, including parser rejection cases, aggregate-case serialization, a non-convergent integrator fixture, and a syntactically valid design whose return-error bound rejects candidates with reasons. These are parser/evaluator checks, not general proofs.
+- **Candidate execution — demonstrated on two cases:** both pinned Helicity solvers run against a reference-eccentricity case and a lower-eccentricity case.
+- **Evidence — emitted:** the runner writes a versioned JSON `cases` array containing each `.es` source fingerprint, pinned Helicity revision, input values, constraints, candidate status/rejection reasons, residuals, and method-specific work counters.
 - **Reproducibility — partial:** the source revision and input declaration are pinned and a repeated local run is stable. Cross-platform replay and the Helicity project's pinned Rust 1.83 toolchain have not yet been checked here.
 - **Useful selection / incremental value — not established:** both candidates pass; the evaluator intentionally does not rank Newton iterations against Dormand–Prince steps, and it has no common calibrated cost model or device timing.
 
@@ -117,7 +117,7 @@ The run uses an unrounded period computed from the orbit parameters. The publish
 
 The remaining success criteria are:
 
-- **Semantic clarity:** exercise the declaration over more than one case, including a boundary/invalid case, and make failures unambiguous.
+- **Semantic clarity:** the CLI now exercises multiple cases, a deliberate constraint rejection, and an induced solver non-convergence case; boundary/invalid physical-domain coverage and replay under Rust 1.83 remain to be tested.
 - **Useful selection:** establish a meaningful shared cost measure or keep the results explicitly incomparable; never manufacture a winner.
 - **Incremental value:** compared with a Rust-only baseline, catch a class of errors the baseline missed, make declared alternatives substantially easier to evaluate, or find a useful candidate the baseline workflow did not. Otherwise, simplify or stop.
 
@@ -136,6 +136,6 @@ The 4,000-light-year ambition remains a later test: the inspected source at the 
 
 ## 10. First milestone
 
-**Milestone 0 — solver-space proof, not language spectacle: in progress.** A Rust executable now parses `examples/kepler_period.es`, evaluates the two existing Helicity solvers, applies declared limits, and emits a JSON report. Six tests pass locally with Rust 1.88.0. This establishes that a small declaration can drive a real comparison; it does not establish a general language, cross-platform reproducibility, or a performance advantage.
+**Milestone 0 — solver-space proof, not language spectacle: narrow pilot complete; evaluator expansion in progress.** The Rust runner parses one or more `.es` declarations, evaluates two pinned Helicity solvers per case, applies declared limits, and emits a versioned aggregate JSON report. Twelve tests pass locally on Rust 1.88.0; a two-case run yields four admissible candidate records, and a separate stricter run retains a passing universal-variable result beside a rejected Dormand–Prince result with a machine-readable reason. This demonstrates report aggregation, constraint-rejection retention, and a deliberately induced integrator no-progress result that leaves the peer candidate's evidence intact. It does not establish a general language, cross-platform reproducibility, or performance advantage.
 
-The next implementation increment is a multi-case design declaration with explicit candidate failure records, followed by a meaningful comparison against the equivalent Rust-only test workflow. Keep the evaluator narrow until that comparison proves useful. Publish failures as well as wins; do not advance to a formal optimizer, custom backend, runtime mutation, or GPU compilation merely because the first parser runs.
+The next implementation increment is a Rust 1.83 validation run, stronger report provenance, and comparison against the equivalent Rust-only workflow. Keep the evaluator narrow until that comparison proves useful. Publish failures as well as wins; do not advance to a formal optimizer, custom backend, runtime mutation, or GPU compilation merely because the first parser runs.

@@ -13,7 +13,7 @@ Project 2501 explores a long-horizon vision for adaptive computational systems. 
 
 ## Current status
 
-A first, deliberately narrow Rust proof-of-concept exists in [`eigenstate/`](eigenstate/): it parses one `.es` design declaration, evaluates two existing Helicity orbital solvers against declared checks, and writes a JSON evidence report. This is **not yet a general-purpose compiler or language**. No speedup is claimed; the first run compares correctness and method-specific work counters only.
+A first, deliberately narrow Rust proof-of-concept exists in [`eigenstate/`](eigenstate/): it parses a `.es` design declaration, evaluates two existing Helicity orbital solvers against declared checks, and writes a JSON evidence report. The CLI can evaluate multiple declaration files as an independent finite case matrix; each case retains both candidate outcomes, including rejection reasons. This is **not yet a general-purpose compiler or language**. No speedup is claimed; runs compare correctness and method-specific work counters only.
 
 Run it with:
 
@@ -21,6 +21,8 @@ Run it with:
 cd eigenstate
 cargo test --locked
 cargo run --locked -- examples/kepler_period.es
+# Optional: evaluate multiple independent case files in one report
+cargo run --locked -- examples/kepler_period.es examples/low_eccentricity_return.es
 ```
 
 To open the interactive browser lab on port 8080:

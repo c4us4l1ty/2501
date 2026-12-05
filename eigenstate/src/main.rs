@@ -50,6 +50,15 @@ struct ResultRow {
     name: &'static str,
     metrics: Metrics,
     admissible: bool,
+    rejection_reasons: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+struct EvaluatedCase {
+    input: String,
+    design: Design,
+    source_fingerprint: u64,
+    rows: Vec<ResultRow>,
 }
 
 fn parse_number_and_unit(value: &str, expected_unit: &str, line: usize) -> Result<f64, String> {
@@ -362,12 +371,18 @@ fn assess(initial: State, output: State, converged: bool) -> Metrics {
     let final_energy = output.specific_energy(mu::EARTH);
     let initial_h = initial.angular_momentum().norm();
     let final_h = output.angular_momentum().norm();
+    let energy_drift_relative = ((final_energy - initial_energy) / initial_energy).abs();
+    let angular_momentum_drift_relative = ((final_h - initial_h) / initial_h).abs();
+    let position_return_error_km = vector_distance(output.r, initial.r);
     Metrics {
         converged,
-        finite: finite_state(output),
-        energy_drift_relative: ((final_energy - initial_energy) / initial_energy).abs(),
-        angular_momentum_drift_relative: ((final_h - initial_h) / initial_h).abs(),
-        position_return_error_km: vector_distance(output.r, initial.r),
+        finite: finite_state(output)
+            && energy_drift_relative.is_finite()
+            && angular_momentum_drift_relative.is_finite()
+            && position_return_error_km.is_finite(),
+        energy_drift_relative,
+        angular_momentum_drift_relative,
+        position_return_error_km,
         solver_disagreement_km: None,
         newton_iterations: None,
         newton_residual: None,
@@ -392,7 +407,7 @@ fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
     let mut outputs = Vec::new();
 
     for candidate in &design.candidates {
-        let (name, output, metrics) = match *candidate {
+        let (name, output, metrics, execution_failure) = match *candidate {
             CandidateSpec::UniversalVariables => {
                 let result = helicity_astro::propagate(&initial, elapsed, mu::EARTH);
                 let mut metrics = assess(initial, result.state, !result.unconverged);
@@ -401,53 +416,104 @@ fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
                 if result.overflowed {
                     metrics.finite = false;
                 }
-                ("universal_variables", result.state, metrics)
+                let failure = if result.overflowed {
+                    Some("solver overflowed while propagating".to_owned())
+                } else if result.unconverged {
+                    Some("universal-variable solver did not converge".to_owned())
+                } else {
+                    None
+                };
+                ("universal_variables", result.state, metrics, failure)
             }
             CandidateSpec::DormandPrince54 {
                 j2,
                 relative_tolerance,
-            } => {
-                match integrate_j2(
-                    &initial,
-                    elapsed,
-                    mu::EARTH,
-                    j2,
-                    helicity_astro::radius::EARTH,
-                    relative_tolerance,
-                ) {
-                    Some(result) => {
-                        let mut metrics = assess(initial, result.state, true);
-                        metrics.accepted_steps = Some(result.accepted);
-                        metrics.rejected_steps = Some(result.rejected);
-                        ("dormand_prince54", result.state, metrics)
-                    }
-                    None => {
-                        let failed = State::new(
-                            Vec3::new(f64::NAN, f64::NAN, f64::NAN),
-                            Vec3::new(f64::NAN, f64::NAN, f64::NAN),
-                        );
-                        let metrics = Metrics {
-                            converged: false,
-                            finite: false,
-                            energy_drift_relative: f64::NAN,
-                            angular_momentum_drift_relative: f64::NAN,
-                            position_return_error_km: f64::NAN,
-                            solver_disagreement_km: None,
-                            newton_iterations: None,
-                            newton_residual: None,
-                            accepted_steps: None,
-                            rejected_steps: None,
-                        };
-                        ("dormand_prince54", failed, metrics)
-                    }
+            } => match integrate_j2(
+                &initial,
+                elapsed,
+                mu::EARTH,
+                j2,
+                helicity_astro::radius::EARTH,
+                relative_tolerance,
+            ) {
+                Some(result) => {
+                    let mut metrics = assess(initial, result.state, true);
+                    metrics.accepted_steps = Some(result.accepted);
+                    metrics.rejected_steps = Some(result.rejected);
+                    ("dormand_prince54", result.state, metrics, None)
                 }
-            }
+                None => {
+                    let failed = State::new(
+                        Vec3::new(f64::NAN, f64::NAN, f64::NAN),
+                        Vec3::new(f64::NAN, f64::NAN, f64::NAN),
+                    );
+                    let metrics = Metrics {
+                        converged: false,
+                        finite: false,
+                        energy_drift_relative: f64::NAN,
+                        angular_momentum_drift_relative: f64::NAN,
+                        position_return_error_km: f64::NAN,
+                        solver_disagreement_km: None,
+                        newton_iterations: None,
+                        newton_residual: None,
+                        accepted_steps: None,
+                        rejected_steps: None,
+                    };
+                    (
+                        "dormand_prince54",
+                        failed,
+                        metrics,
+                        Some(
+                            "Dormand–Prince integrator could not complete the propagation"
+                                .to_owned(),
+                        ),
+                    )
+                }
+            },
         };
         outputs.push((name, output));
+        let mut rejection_reasons = Vec::new();
+        if let Some(reason) = execution_failure {
+            rejection_reasons.push(reason);
+        }
+        if !metrics.converged && rejection_reasons.is_empty() {
+            rejection_reasons.push("solver did not converge".to_owned());
+        }
+        if !metrics.finite
+            && !rejection_reasons
+                .iter()
+                .any(|reason| reason.contains("finite"))
+        {
+            rejection_reasons.push("solver produced a non-finite state or metric".to_owned());
+        }
+        if metrics.finite {
+            if metrics.energy_drift_relative
+                > design.limits.energy_drift_relative.expect("validated")
+            {
+                rejection_reasons.push("energy_drift_relative exceeds its requirement".to_owned());
+            }
+            if metrics.angular_momentum_drift_relative
+                > design
+                    .limits
+                    .angular_momentum_drift_relative
+                    .expect("validated")
+            {
+                rejection_reasons
+                    .push("angular_momentum_drift_relative exceeds its requirement".to_owned());
+            }
+            if metrics.position_return_error_km
+                > design.limits.position_return_error_km.expect("validated")
+            {
+                rejection_reasons
+                    .push("position_return_error_km exceeds its requirement".to_owned());
+            }
+        }
+        let is_admissible = admissible(&metrics, &design.limits);
         rows.push(ResultRow {
             name,
-            admissible: admissible(&metrics, &design.limits),
             metrics,
+            admissible: is_admissible,
+            rejection_reasons,
         });
     }
 
@@ -468,40 +534,83 @@ fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
     Ok(rows)
 }
 
-fn json_report(design: &Design, rows: &[ResultRow], source: &str) -> String {
-    let source_fingerprint = fnv1a64(source.as_bytes());
+fn json_report(cases: &[EvaluatedCase]) -> String {
     let mut out = format!(
-        "{{\n  \"schema\": \"eigenstate-orbit-report-v0\",\n  \"design\": \"{}\",\n  \"source_fingerprint_fnv1a64\": \"{source_fingerprint:016x}\",\n  \"reference\": {{\"repository\": \"c4us4l1ty/odderon\", \"revision\": \"{HELICITY_REV}\"}},\n  \"law\": \"two_body\",\n  \"body\": \"Earth\",\n  \"input\": {{\"semi_major_axis_km\":{},\"eccentricity\":{},\"inclination_rad\":{},\"elapsed_s\":{}}},\n  \"requirements\": {{\"energy_drift_relative\":{},\"angular_momentum_drift_relative\":{},\"position_return_error_km\":{}}},\n  \"cost_note\": \"Method-specific counters only; no cross-method rank or wall-clock claim\",\n  \"candidates\": [\n",
-        design.name,
-        json_number(design.semi_major_axis_km.expect("validated")),
-        json_number(design.eccentricity.expect("validated")),
-        json_number(design.inclination_rad.expect("validated")),
-        json_number(design.elapsed_s.expect("validated")),
-        json_number(design.limits.energy_drift_relative.expect("validated")),
-        json_number(design.limits.angular_momentum_drift_relative.expect("validated")),
-        json_number(design.limits.position_return_error_km.expect("validated")),
+        "{{\n  \"schema\": \"eigenstate-orbit-report-v1\",\n  \"reference\": {{\"repository\": \"c4us4l1ty/odderon\", \"revision\": \"{HELICITY_REV}\"}},\n  \"cost_note\": \"Method-specific counters only; no cross-method rank or wall-clock claim\",\n  \"cases\": [\n"
     );
-    for (index, row) in rows.iter().enumerate() {
-        let m = &row.metrics;
-        let comma = if index + 1 == rows.len() { "" } else { "," };
+    for (case_index, case) in cases.iter().enumerate() {
+        let design = &case.design;
+        let case_comma = if case_index + 1 == cases.len() {
+            ""
+        } else {
+            ","
+        };
         out.push_str(&format!(
-            "    {{\"name\":\"{}\",\"admissible\":{},\"converged\":{},\"finite\":{},\"energy_drift_relative\":{},\"angular_momentum_drift_relative\":{},\"position_return_error_km\":{},\"solver_disagreement_km\":{},\"newton_iterations\":{},\"newton_residual\":{},\"accepted_steps\":{},\"rejected_steps\":{}}}{comma}\n",
-            row.name,
-            row.admissible,
-            m.converged,
-            m.finite,
-            json_number(m.energy_drift_relative),
-            json_number(m.angular_momentum_drift_relative),
-            json_number(m.position_return_error_km),
-            optional_float(m.solver_disagreement_km),
-            optional_u32(m.newton_iterations),
-            optional_float(m.newton_residual),
-            optional_u32(m.accepted_steps),
-            optional_u32(m.rejected_steps),
+            "    {{\"input_file\":\"{}\",\"design\":\"{}\",\"source_fingerprint_fnv1a64\":\"{:016x}\",\"law\":\"two_body\",\"body\":\"Earth\",\"input\":{{\"semi_major_axis_km\":{},\"eccentricity\":{},\"inclination_rad\":{},\"elapsed_s\":{}}},\"requirements\":{{\"energy_drift_relative\":{},\"angular_momentum_drift_relative\":{},\"position_return_error_km\":{}}},\"candidates\":[\n",
+            json_string(&case.input),
+            design.name,
+            case.source_fingerprint,
+            json_number(design.semi_major_axis_km.expect("validated")),
+            json_number(design.eccentricity.expect("validated")),
+            json_number(design.inclination_rad.expect("validated")),
+            json_number(design.elapsed_s.expect("validated")),
+            json_number(design.limits.energy_drift_relative.expect("validated")),
+            json_number(design.limits.angular_momentum_drift_relative.expect("validated")),
+            json_number(design.limits.position_return_error_km.expect("validated")),
         ));
+        for (index, row) in case.rows.iter().enumerate() {
+            let m = &row.metrics;
+            let comma = if index + 1 == case.rows.len() {
+                ""
+            } else {
+                ","
+            };
+            let reasons = row
+                .rejection_reasons
+                .iter()
+                .map(|reason| format!("\"{}\"", json_string(reason)))
+                .collect::<Vec<_>>()
+                .join(",");
+            out.push_str(&format!(
+                "      {{\"name\":\"{}\",\"status\":\"{}\",\"admissible\":{},\"rejection_reasons\":[{}],\"converged\":{},\"finite\":{},\"energy_drift_relative\":{},\"angular_momentum_drift_relative\":{},\"position_return_error_km\":{},\"solver_disagreement_km\":{},\"newton_iterations\":{},\"newton_residual\":{},\"accepted_steps\":{},\"rejected_steps\":{}}}{comma}\n",
+                row.name,
+                if row.admissible { "admissible" } else { "rejected" },
+                row.admissible,
+                reasons,
+                m.converged,
+                m.finite,
+                json_number(m.energy_drift_relative),
+                json_number(m.angular_momentum_drift_relative),
+                json_number(m.position_return_error_km),
+                optional_float(m.solver_disagreement_km),
+                optional_u32(m.newton_iterations),
+                optional_float(m.newton_residual),
+                optional_u32(m.accepted_steps),
+                optional_u32(m.rejected_steps),
+            ));
+        }
+        out.push_str(&format!("    ]}}{case_comma}\n"));
     }
     out.push_str("  ]\n}\n");
     out
+}
+
+fn json_string(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len() + 2);
+    for character in value.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '\"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            character if character.is_control() => {
+                escaped.push_str(&format!("\\u{:04x}", character as u32));
+            }
+            character => escaped.push(character),
+        }
+    }
+    escaped
 }
 
 fn json_number(value: f64) -> String {
@@ -530,40 +639,72 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 }
 
 fn run() -> Result<(), String> {
-    let path = env::args()
-        .nth(1)
-        .unwrap_or_else(|| "examples/kepler_period.es".to_owned());
-    let source = fs::read_to_string(&path).map_err(|error| format!("{path}: {error}"))?;
-    let design = parse_design(&source)?;
-    let rows = evaluate(&design)?;
-
-    println!("design: {}", design.name);
-    println!("law: {} (Earth, km, s)", design.law);
-    println!(
-        "period: {:.9} s",
-        period(design.semi_major_axis_km.unwrap(), mu::EARTH)
-    );
-    println!("candidate work counters are method-specific; they are not ranked against each other");
-    for row in &rows {
-        println!(
-            "{}: {} | energy drift {:.3e} | angular-momentum drift {:.3e} | return error {:.6e} km | Newton iterations {:?} | DOPRI accepted/rejected {:?}/{:?}",
-            row.name,
-            if row.admissible { "ADMISSIBLE" } else { "REJECTED" },
-            row.metrics.energy_drift_relative,
-            row.metrics.angular_momentum_drift_relative,
-            row.metrics.position_return_error_km,
-            row.metrics.newton_iterations,
-            row.metrics.accepted_steps,
-            row.metrics.rejected_steps,
-        );
-    }
-    let report = json_report(&design, &rows, &source);
     let report_path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("eigenstate-report.json");
+    match fs::remove_file(&report_path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!(
+                "could not clear stale report {}: {error}",
+                report_path.display()
+            ));
+        }
+    }
+
+    let paths = env::args().skip(1).collect::<Vec<_>>();
+    let paths = if paths.is_empty() {
+        vec!["examples/kepler_period.es".to_owned()]
+    } else {
+        paths
+    };
+    let mut cases = Vec::new();
+    for path in paths {
+        let source = fs::read_to_string(&path).map_err(|error| format!("{path}: {error}"))?;
+        let design = parse_design(&source).map_err(|error| format!("{path}: {error}"))?;
+        let rows = evaluate(&design)?;
+        cases.push(EvaluatedCase {
+            input: path,
+            design,
+            source_fingerprint: fnv1a64(source.as_bytes()),
+            rows,
+        });
+    }
+
+    for case in &cases {
+        println!("case: {} ({})", case.design.name, case.input);
+        println!("law: {} (Earth, km, s)", case.design.law);
+        println!(
+            "period: {:.9} s",
+            period(case.design.semi_major_axis_km.unwrap(), mu::EARTH)
+        );
+        println!(
+            "candidate work counters are method-specific; they are not ranked against each other"
+        );
+        for row in &case.rows {
+            println!(
+                "{}: {} | energy drift {:.3e} | angular-momentum drift {:.3e} | return error {:.6e} km | Newton iterations {:?} | DOPRI accepted/rejected {:?}/{:?}{}",
+                row.name,
+                if row.admissible { "ADMISSIBLE" } else { "REJECTED" },
+                row.metrics.energy_drift_relative,
+                row.metrics.angular_momentum_drift_relative,
+                row.metrics.position_return_error_km,
+                row.metrics.newton_iterations,
+                row.metrics.accepted_steps,
+                row.metrics.rejected_steps,
+                if row.rejection_reasons.is_empty() { String::new() } else { format!(" | {}", row.rejection_reasons.join("; ")) },
+            );
+        }
+    }
+    let report = json_report(&cases);
     fs::write(&report_path, report)
         .map_err(|error| format!("could not write {}: {error}", report_path.display()))?;
     println!("report: {}", report_path.display());
-    if rows.iter().any(|row| !row.admissible) {
+    if cases
+        .iter()
+        .flat_map(|case| &case.rows)
+        .any(|row| !row.admissible)
+    {
         return Err("one or more declared candidates failed the design constraints".to_owned());
     }
     Ok(())
@@ -676,5 +817,67 @@ mod tests {
         let design = parse_design(&constrained).expect("syntactically valid stricter design");
         let rows = evaluate(&design).expect("both candidates execute");
         assert!(rows.iter().all(|row| !row.admissible), "{rows:#?}");
+        assert!(rows.iter().all(|row| row
+            .rejection_reasons
+            .iter()
+            .any(|reason| { reason.contains("position_return_error_km") })));
+    }
+
+    #[test]
+    fn records_a_nonconvergent_candidate_without_erasing_its_peer() {
+        const NONCONVERGENT: &str = include_str!("../tests/fixtures/dopri_nonconvergent.es");
+        let design = parse_design(NONCONVERGENT).expect("valid failure fixture");
+        let rows =
+            evaluate(&design).expect("candidate failures are outcomes, not evaluator errors");
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].admissible, "{:#?}", rows[0]);
+        assert!(!rows[1].admissible, "{:#?}", rows[1]);
+        assert!(!rows[1].metrics.converged);
+        assert!(rows[1]
+            .rejection_reasons
+            .iter()
+            .any(|reason| { reason.contains("could not complete the propagation") }));
+        assert!(!rows[1]
+            .rejection_reasons
+            .iter()
+            .any(|reason| reason.contains("position_return_error_km")));
+
+        let report = json_report(&[EvaluatedCase {
+            input: "dopri_nonconvergent.es".to_owned(),
+            design,
+            source_fingerprint: fnv1a64(NONCONVERGENT.as_bytes()),
+            rows,
+        }]);
+        assert!(report.contains("\"energy_drift_relative\":null"));
+        assert!(report.contains("Dormand–Prince integrator could not complete the propagation"));
+    }
+
+    #[test]
+    fn aggregates_cases_and_keeps_each_candidate_outcome() {
+        let design = parse_design(VALID).expect("valid design");
+        let rows = evaluate(&design).expect("evaluation succeeds");
+        let cases = vec![
+            EvaluatedCase {
+                input: "case-one.es".to_owned(),
+                design: design.clone(),
+                source_fingerprint: fnv1a64(VALID.as_bytes()),
+                rows: rows.clone(),
+            },
+            EvaluatedCase {
+                input: "cases/case-two.es".to_owned(),
+                design,
+                source_fingerprint: fnv1a64(VALID.as_bytes()),
+                rows,
+            },
+        ];
+        let report = json_report(&cases);
+        assert!(report.contains("eigenstate-orbit-report-v1"));
+        assert_eq!(report.matches("\"input_file\":").count(), 2);
+        assert_eq!(
+            report.matches("\"name\":\"universal_variables\"").count(),
+            2
+        );
+        assert_eq!(report.matches("\"name\":\"dormand_prince54\"").count(), 2);
+        assert!(report.contains("case-two.es"));
     }
 }

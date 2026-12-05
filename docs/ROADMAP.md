@@ -24,7 +24,7 @@ Completion is not “the compiler can rewrite itself” or “the language can e
 
 **Built:** `eigenstate/` parses one line-oriented `.es` declaration, pins Helicity at a fixed Git revision, and runs two existing Earth two-body solvers: universal-variable propagation and Dormand–Prince with `J2 = 0`.
 
-**Current evidence:** six Rust tests pass locally; both candidates satisfy one period-return case; wrong units, incompatible `J2`, unknown variants, and an over-strict constraint are rejected. A JSON report records source identity, the pinned kernel revision, inputs, limits, and method-specific counters. There is no wall-clock claim and no ranking of unlike counters.
+**Current evidence:** twelve Rust tests pass locally; two period-return fixtures, parser rejection cases, aggregate serialization, an over-strict constraint, and a real integrator no-progress failure with peer-result retention are covered. A two-file CLI run yields two cases and four admissible candidate rows. A stricter second case demonstrated a retained passing candidate beside a rejected candidate with a recorded reason. A JSON report records source identity, the pinned kernel revision, inputs, limits, and method-specific counters. There is no wall-clock claim and no ranking of unlike counters.
 
 **Still open:** the pilot is not a general compiler, its syntax is provisional, and its value over Rust-only tests has not yet been demonstrated. Rust 1.88 was used locally; the declared Rust 1.83 minimum still needs a pinned CI run.
 
@@ -46,9 +46,9 @@ A first, explicitly pilot-scoped contract is now written in [`SYNTAX-v0.1.md`](S
 
 **Exit gate:** independent implementations or a parser plus a conformance suite agree on the same accepted/rejected declarations; invalid units and law/variation mismatches fail with actionable diagnostics. Keep the grammar small until this is true.
 
-### M2 — Make the evaluator a real finite design-space engine
+### M2 — Make the evaluator a real finite design-space engine · **FIRST CLI MATRIX IN PROGRESS**
 
-Move from one hard-coded case to a finite case matrix and a finite declared candidate set. Candidate execution must be isolated: one candidate failing to converge becomes a recorded rejection, not a crash that erases the other candidates' evidence.
+The CLI now accepts multiple independent `.es` files as a finite case matrix. Candidate execution records per-candidate rejection reasons and keeps failed numerical outputs as JSON `null` metrics instead of dropping the row. Regression fixture `tests/fixtures/dopri_nonconvergent.es` exercises an actual Dormand–Prince no-progress result while preserving the universal-variable candidate's admissible outcome. This is a first increment, not a complete evaluator architecture: the declaration still fixes two adapters, candidate parameters are not yet fully surfaced in the report, and there are no explicit refused/unsupported states. Next, strengthen report provenance and schema tests.
 
 **Deliverables:**
 
@@ -148,4 +148,4 @@ The larger post-human vision remains a research horizon. It does not block a use
 
 ## Working order
 
-**Now:** M0 is complete as a narrow pilot. **Next:** M1 language contract, then M2 finite evaluator. M3 and M4 establish whether this is worth using in Helicity. Only then invest in the unimplemented 4,000-light-year path (M5), extra backends (M6), or governed evolution (M7). M8 follows real use, not branding-first registration.
+**Now:** M0 is complete as a narrow pilot; M1's pilot syntax contract is written and conformance work continues. M2 has its first CLI matrix/report increment, but candidate execution failure isolation and evidence completeness remain open. Finish those tests before broadening cases or advancing to M3/M4. Only later consider the unimplemented 4,000-light-year path (M5), extra backends (M6), or governed evolution (M7). M8 follows real use, not branding-first registration.

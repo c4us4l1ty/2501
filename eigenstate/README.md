@@ -9,6 +9,8 @@ From this directory:
 ```sh
 cargo test --locked
 cargo run --locked -- examples/kepler_period.es
+# Optional: evaluate multiple independent cases in one report
+cargo run --locked -- examples/kepler_period.es examples/low_eccentricity_return.es
 ```
 
 The first Cargo run fetches Helicity at the exact revision pinned in `Cargo.toml` and `Cargo.lock`. It then runs two existing implementations of the same Earth two-body propagation problem:
@@ -30,7 +32,7 @@ The page loads the example `.es` file, calls the local Rust evaluator through a 
 
 ## Deliberate limits
 
-- One Earth elliptic reference case; no star catalogue, 4,000-light-year coordinates, or galaxy model.
+- Two Earth elliptic period-return fixtures; no star catalogue, 4,000-light-year coordinates, or galaxy model.
 - Exactly two hard-coded Rust adapters; no arbitrary source generation, optimizer, or runtime mutation.
 - A line-oriented `.es` subset for this one design; the syntax is provisional.
 - Checks are executable acceptance tests, not formal proofs.

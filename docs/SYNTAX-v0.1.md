@@ -75,7 +75,7 @@ Newton iteration count/residual and Dormand–Prince accepted/rejected steps are
 
 ## Evidence report
 
-The runner writes `eigenstate-report.json` with schema `eigenstate-orbit-report-v0`. It includes the design name, an FNV-1a 64-bit fingerprint of the exact source text, the pinned Helicity revision, body, law, inputs, limits, candidate statuses, numerical metrics, and method-specific counters. The FNV fingerprint is an identity aid, **not** a cryptographic authenticity guarantee.
+The CLI accepts one or more `.es` file paths. Each file is parsed and evaluated as an independent case; if any input file is malformed or unreadable, the invocation fails rather than silently emitting a partial matrix. The runner writes `eigenstate-report.json` with schema `eigenstate-orbit-report-v1` and a `cases` array. Each case records its input path, design name, FNV-1a 64-bit fingerprint of the exact source text, law, body, inputs, limits, and every candidate outcome. Candidate rows have an explicit `admissible` or `rejected` status, a list of rejection reasons, numerical metrics, and method-specific counters. Failed integrations remain in the report with unavailable numeric metrics represented as JSON `null`; they do not erase other candidates' evidence. The pinned Helicity revision is recorded once at the report level. The FNV fingerprint is an identity aid, **not** a cryptographic authenticity guarantee.
 
 The report records correctness evidence for this one evaluator run. It does not prove physical correctness, cross-platform bitwise reproducibility, hardware performance, language soundness, or that the objective/limits capture user intent.
 
