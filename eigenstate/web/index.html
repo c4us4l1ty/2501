@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101412">
+  <title>Eigenstate · Orbit Lab</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="wordmark" href="/" aria-label="Eigenstate home"><span class="mark">E</span><span>EIGENSTATE<span class="wordmark-sub"> / ORBIT LAB</span></span></a>
+    <div class="topbar-right"><span class="live-dot"></span><span>LOCAL EVALUATOR</span><span class="port-label">:8080</span></div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="eyebrow"><span class="eyebrow-line"></span> FIRST EXECUTABLE DESIGN SPACE</div>
+      <h1>Find the solver<br><em>that earns its place.</em></h1>
+      <p class="hero-copy">Two orbital solvers. One physical law. Explicit limits. This is Eigenstate's first small test: compare candidates without pretending unlike work counters mean the same thing.</p>
+      <div class="hero-meta"><span>EARTH · TWO-BODY</span><span class="meta-separator">/</span><span>PINNED HELICITY KERNEL</span><span class="meta-separator">/</span><span>NO WALL-CLOCK CLAIM</span></div>
+    </section>
+
+    <section class="workspace" aria-label="Design space evaluator">
+      <div class="panel editor-panel">
+        <div class="panel-head">
+          <div><div class="panel-kicker">01 — DECLARE</div><h2>Design space</h2></div>
+          <span class="file-pill"><span class="file-dot"></span> kepler_period.es</span>
+        </div>
+        <p class="panel-copy">Edit the bounded declaration. Units and constraints are checked before candidates run.</p>
+        <label class="sr-only" for="source">Eigenstate design declaration</label>
+        <textarea id="source" spellcheck="false" aria-describedby="editor-help"></textarea>
+        <div class="editor-footer"><span id="editor-help">Line-oriented v0 syntax · one case · two fixed solver adapters</span><span id="source-state">LOADING</span></div>
+        <button id="run-button" class="run-button" type="button"><span>Evaluate candidates</span><span class="button-arrow">↗</span></button>
+        <div id="run-status" class="run-status" role="status" aria-live="polite">Loading reference design…</div>
+      </div>
+
+      <div class="results-column">
+        <div class="panel results-panel">
+          <div class="panel-head">
+            <div><div class="panel-kicker">02 — OBSERVE</div><h2>Candidate results</h2></div>
+            <span id="result-badge" class="status-badge pending">AWAITING RUN</span>
+          </div>
+          <div id="results-empty" class="empty-state"><span class="empty-glyph">∴</span><p>Run the design to see which candidates satisfy its declared constraints.</p></div>
+          <div id="results-content" class="results-content hidden">
+            <div id="candidate-list" class="candidate-list"></div>
+            <div class="comparison-note"><span class="note-icon">i</span><span>Newton iterations and Dormand–Prince steps are method-specific counters. They are reported separately, not ranked as equivalent costs.</span></div>
+          </div>
+        </div>
+
+        <div class="panel evidence-panel">
+          <div class="panel-head compact-head">
+            <div><div class="panel-kicker">03 — PRESERVE</div><h2>Evidence record</h2></div>
+            <span id="evidence-state" class="evidence-state">NOT GENERATED</span>
+          </div>
+          <div id="evidence-content" class="evidence-grid empty-evidence"><span>Source fingerprint</span><code>—</code><span>Kernel revision</span><code>—</code><span>Declared constraints</span><code>—</code></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="principle-strip">
+      <div class="principle-label">THE RULE</div>
+      <p>Search only declared variations. Reject invalid candidates. Keep evidence. <strong>Do not manufacture a winner.</strong></p>
+      <a href="/api/example" target="_blank" rel="noreferrer">View example source <span>↗</span></a>
+    </section>
+
+    <footer><span>PROJECT 2501 · EIGENSTATE PROTOTYPE</span><span>One reference orbit is a proof of plumbing, not a proof of generality.</span></footer>
+  </main>
+</body>
+</html>
