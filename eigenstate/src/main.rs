@@ -81,7 +81,45 @@ struct ResultRow {
     name: &'static str,
     metrics: Metrics,
     admissible: bool,
+    execution_failed: bool,
     rejection_reasons: Vec<String>,
+}
+
+impl ResultRow {
+    fn status(&self) -> &'static str {
+        if self.admissible {
+            "admissible"
+        } else if self.execution_failed {
+            "failed"
+        } else {
+            "rejected"
+        }
+    }
+}
+
+fn case_outcome(rows: &[ResultRow]) -> &'static str {
+    if rows.iter().all(|row| row.admissible) {
+        "all_admissible"
+    } else if rows.iter().any(|row| row.admissible) {
+        "partial"
+    } else if rows.iter().any(|row| row.execution_failed) {
+        "execution_failed"
+    } else {
+        "no_admissible_candidate"
+    }
+}
+
+fn aggregate_outcome(cases: &[EvaluatedCase]) -> &'static str {
+    let rows = cases.iter().flat_map(|case| &case.rows).collect::<Vec<_>>();
+    if rows.iter().all(|row| row.admissible) {
+        "all_admissible"
+    } else if rows.iter().any(|row| row.execution_failed) {
+        "execution_failed"
+    } else if rows.iter().all(|row| !row.admissible) {
+        "no_admissible_candidate"
+    } else {
+        "partial"
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -549,6 +587,7 @@ fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
             },
         };
         outputs.push((name, output));
+        let execution_failed = execution_failure.is_some() || !metrics.converged || !metrics.finite;
         let mut rejection_reasons = Vec::new();
         if let Some(reason) = execution_failure {
             rejection_reasons.push(reason);
@@ -591,6 +630,7 @@ fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
             name,
             metrics,
             admissible: is_admissible,
+            execution_failed,
             rejection_reasons,
         });
     }
@@ -614,7 +654,8 @@ fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
 
 fn json_report(cases: &[EvaluatedCase]) -> String {
     let mut out = format!(
-        "{{\n  \"schema\": \"eigenstate-orbit-report-v1\",\n  \"producer\": {{\"package\":\"{}\",\"version\":\"{}\",\"rustc\":\"{}\",\"target\":\"{}\"}},\n  \"reference\": {{\"repository\": \"c4us4l1ty/odderon\", \"revision\": \"{HELICITY_REV}\"}},\n  \"cost_note\": \"Method-specific counters only; no cross-method rank or wall-clock claim\",\n  \"cases\": [\n",
+        "{{\n  \"schema\": \"eigenstate-orbit-report-v1\",\n  \"outcome\":\"{}\",\n  \"producer\": {{\"package\":\"{}\",\"version\":\"{}\",\"rustc\":\"{}\",\"target\":\"{}\"}},\n  \"reference\": {{\"repository\": \"c4us4l1ty/odderon\", \"revision\": \"{HELICITY_REV}\"}},\n  \"cost_note\": \"Method-specific counters only; no cross-method rank or wall-clock claim\",\n  \"cases\": [\n",
+        aggregate_outcome(cases),
         json_string(env!("CARGO_PKG_NAME")),
         json_string(env!("CARGO_PKG_VERSION")),
         json_string(env!("EIGENSTATE_RUSTC_VERSION")),
@@ -628,9 +669,10 @@ fn json_report(cases: &[EvaluatedCase]) -> String {
             ","
         };
         out.push_str(&format!(
-            "    {{\"input_file\":\"{}\",\"design\":\"{}\",\"source_fingerprint_fnv1a64\":\"{:016x}\",\"law\":\"two_body\",\"body\":\"Earth\",\"input\":{{\"semi_major_axis_km\":{},\"eccentricity\":{},\"inclination_rad\":{},\"elapsed_s\":{}}},\"requirements\":{{\"energy_drift_relative\":{},\"angular_momentum_drift_relative\":{},\"position_return_error_km\":{}}},\"candidates\":[\n",
+            "    {{\"input_file\":\"{}\",\"design\":\"{}\",\"outcome\":\"{}\",\"source_fingerprint_fnv1a64\":\"{:016x}\",\"law\":\"two_body\",\"body\":\"Earth\",\"input\":{{\"semi_major_axis_km\":{},\"eccentricity\":{},\"inclination_rad\":{},\"elapsed_s\":{}}},\"requirements\":{{\"energy_drift_relative\":{},\"angular_momentum_drift_relative\":{},\"position_return_error_km\":{}}},\"candidates\":[\n",
             json_string(&case.input),
             design.name,
+            case_outcome(&case.rows),
             case.source_fingerprint,
             json_number(design.semi_major_axis_km.expect("validated")),
             json_number(design.eccentricity.expect("validated")),
@@ -658,7 +700,7 @@ fn json_report(cases: &[EvaluatedCase]) -> String {
                 row.name,
                 row.candidate.adapter(),
                 row.candidate.parameters_json(),
-                if row.admissible { "admissible" } else { "rejected" },
+                row.status(),
                 row.admissible,
                 reasons,
                 m.converged,
@@ -1070,6 +1112,16 @@ mod tests {
         let rows = evaluate(&design).expect("evaluation succeeds");
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| row.admissible), "{rows:#?}");
+        assert_eq!(case_outcome(&rows), "all_admissible");
+        assert_eq!(
+            aggregate_outcome(&[EvaluatedCase {
+                input: "test.es".to_owned(),
+                design: design.clone(),
+                source_fingerprint: fnv1a64(VALID.as_bytes()),
+                rows: rows.clone(),
+            }]),
+            "all_admissible"
+        );
         assert!(rows
             .iter()
             .any(|row| row.metrics.newton_iterations.is_some()));
@@ -1090,6 +1142,7 @@ mod tests {
         let design = parse_design(&constrained).expect("syntactically valid stricter design");
         let rows = evaluate(&design).expect("both candidates execute");
         assert!(rows.iter().all(|row| !row.admissible), "{rows:#?}");
+        assert_eq!(case_outcome(&rows), "no_admissible_candidate");
         assert!(rows.iter().all(|row| row
             .rejection_reasons
             .iter()
@@ -1105,6 +1158,8 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows[0].admissible, "{:#?}", rows[0]);
         assert!(!rows[1].admissible, "{:#?}", rows[1]);
+        assert_eq!(rows[1].status(), "failed");
+        assert_eq!(case_outcome(&rows), "partial");
         assert!(!rows[1].metrics.converged);
         assert!(rows[1]
             .rejection_reasons

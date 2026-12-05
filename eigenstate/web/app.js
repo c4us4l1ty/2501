@@ -36,7 +36,7 @@ function renderReport(report) {
 
   for (const row of rows) {
     const card = document.createElement('article');
-    card.className = `candidate-card ${row.admissible ? '' : 'rejected'}`;
+    card.className = `candidate-card ${row.admissible ? '' : 'rejected'} ${row.status === 'failed' ? 'failed' : ''}`;
     const metrics = [
       ['Energy drift · rel', number(row.energy_drift_relative)],
       ['Angular momentum · rel', number(row.angular_momentum_drift_relative)],
@@ -47,7 +47,9 @@ function renderReport(report) {
     ];
     card.innerHTML = `<div class="candidate-top"><span class="candidate-name"></span><span class="candidate-status"></span></div><div class="metric-grid"></div>`;
     card.querySelector('.candidate-name').textContent = `${row.caseName} · ${row.name}`;
-    card.querySelector('.candidate-status').textContent = row.admissible ? 'MEETS CONSTRAINTS' : 'REJECTED';
+    card.querySelector('.candidate-status').textContent = row.admissible
+      ? 'MEETS CONSTRAINTS'
+      : row.status === 'failed' ? 'SOLVER FAILED' : 'REJECTED';
     const grid = card.querySelector('.metric-grid');
     for (const [label, value] of metrics) {
       const cell = document.createElement('div');
@@ -75,6 +77,8 @@ function renderReport(report) {
   evidenceContent.classList.remove('empty-evidence');
   evidenceContent.innerHTML = '';
   const evidence = [
+    ['Aggregate outcome', report.outcome],
+    ['Case outcomes', cases.map((item) => `${item.design}: ${item.outcome}`).join('; ')],
     ['Case count', String(cases.length)],
     ['Source fingerprints', allFingerprints.join(', ') || '—'],
     ['Kernel revision', report.reference?.revision],
