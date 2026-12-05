@@ -18,7 +18,7 @@ The first Cargo run fetches Helicity at the exact revision pinned in `Cargo.toml
 1. Helicity's universal-variable propagator.
 2. Its adaptive Dormand–Prince integrator with `J2 = 0`.
 
-The runner checks finite/converged output, relative energy and angular-momentum drift, and return-to-period position error. It records method-specific work counters but does not treat a Newton iteration as equivalent to an integration step, and it makes no wall-clock performance claim. The JSON report is generated as `eigenstate-report.json` in this directory and is git-ignored.
+The runner checks finite/converged output, relative energy and angular-momentum drift, and return-to-period position error. It records each adapter path and candidate parameters, plus the evaluator package version, Rust compiler version, compile target, source fingerprint, and pinned kernel revision. Work counters remain method-specific; a Newton iteration is not treated as equivalent to an integration step, and no wall-clock performance claim is made. The JSON report is generated as `eigenstate-report.json` in this directory and is git-ignored.
 
 ## Browser lab
 

@@ -48,7 +48,7 @@ A first, explicitly pilot-scoped contract is now written in [`SYNTAX-v0.1.md`](S
 
 ### M2 — Make the evaluator a real finite design-space engine · **FIRST CLI MATRIX IN PROGRESS**
 
-The CLI now accepts multiple independent `.es` files as a finite case matrix. Candidate execution records per-candidate rejection reasons and keeps failed numerical outputs as JSON `null` metrics instead of dropping the row. Regression fixture `tests/fixtures/dopri_nonconvergent.es` exercises an actual Dormand–Prince no-progress result while preserving the universal-variable candidate's admissible outcome. This is a first increment, not a complete evaluator architecture: the declaration still fixes two adapters, candidate parameters are not yet fully surfaced in the report, and there are no explicit refused/unsupported states. Next, strengthen report provenance and schema tests.
+The CLI now accepts multiple independent `.es` files as a finite case matrix. Candidate execution records per-candidate rejection reasons and keeps failed numerical outputs as JSON `null` metrics instead of dropping the row. Regression fixture `tests/fixtures/dopri_nonconvergent.es` exercises an actual Dormand–Prince no-progress result while preserving the universal-variable candidate's admissible outcome. This is a first increment, not a complete evaluator architecture: the declaration still fixes two adapters and there are no explicit refused/unsupported states. The report now includes compiler/target identity plus adapter paths and candidate parameters. The new minimum-toolchain workflow is configured for Rust 1.83; its remote run must pass before claiming that toolchain is validated.
 
 **Deliverables:**
 

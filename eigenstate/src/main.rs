@@ -12,6 +12,36 @@ enum CandidateSpec {
     DormandPrince54 { j2: f64, relative_tolerance: f64 },
 }
 
+impl CandidateSpec {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::UniversalVariables => "universal_variables",
+            Self::DormandPrince54 { .. } => "dormand_prince54",
+        }
+    }
+
+    fn adapter(&self) -> &'static str {
+        match self {
+            Self::UniversalVariables => "helicity_astro::propagate",
+            Self::DormandPrince54 { .. } => "helicity_astro::integrate::integrate_j2",
+        }
+    }
+
+    fn parameters_json(&self) -> String {
+        match self {
+            Self::UniversalVariables => "{}".to_owned(),
+            Self::DormandPrince54 {
+                j2,
+                relative_tolerance,
+            } => format!(
+                "{{\"j2\":{},\"relative_tolerance\":{}}}",
+                json_number(*j2),
+                json_number(*relative_tolerance)
+            ),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct Limits {
     energy_drift_relative: Option<f64>,
@@ -47,6 +77,7 @@ struct Metrics {
 
 #[derive(Clone, Debug)]
 struct ResultRow {
+    candidate: CandidateSpec,
     name: &'static str,
     metrics: Metrics,
     admissible: bool,
@@ -407,7 +438,9 @@ fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
     let mut outputs = Vec::new();
 
     for candidate in &design.candidates {
-        let (name, output, metrics, execution_failure) = match *candidate {
+        let candidate_spec = candidate.clone();
+        let name = candidate_spec.name();
+        let (output, metrics, execution_failure) = match *candidate {
             CandidateSpec::UniversalVariables => {
                 let result = helicity_astro::propagate(&initial, elapsed, mu::EARTH);
                 let mut metrics = assess(initial, result.state, !result.unconverged);
@@ -423,7 +456,7 @@ fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
                 } else {
                     None
                 };
-                ("universal_variables", result.state, metrics, failure)
+                (result.state, metrics, failure)
             }
             CandidateSpec::DormandPrince54 {
                 j2,
@@ -440,7 +473,7 @@ fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
                     let mut metrics = assess(initial, result.state, true);
                     metrics.accepted_steps = Some(result.accepted);
                     metrics.rejected_steps = Some(result.rejected);
-                    ("dormand_prince54", result.state, metrics, None)
+                    (result.state, metrics, None)
                 }
                 None => {
                     let failed = State::new(
@@ -460,7 +493,6 @@ fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
                         rejected_steps: None,
                     };
                     (
-                        "dormand_prince54",
                         failed,
                         metrics,
                         Some(
@@ -510,6 +542,7 @@ fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
         }
         let is_admissible = admissible(&metrics, &design.limits);
         rows.push(ResultRow {
+            candidate: candidate_spec,
             name,
             metrics,
             admissible: is_admissible,
@@ -536,7 +569,11 @@ fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
 
 fn json_report(cases: &[EvaluatedCase]) -> String {
     let mut out = format!(
-        "{{\n  \"schema\": \"eigenstate-orbit-report-v1\",\n  \"reference\": {{\"repository\": \"c4us4l1ty/odderon\", \"revision\": \"{HELICITY_REV}\"}},\n  \"cost_note\": \"Method-specific counters only; no cross-method rank or wall-clock claim\",\n  \"cases\": [\n"
+        "{{\n  \"schema\": \"eigenstate-orbit-report-v1\",\n  \"producer\": {{\"package\":\"{}\",\"version\":\"{}\",\"rustc\":\"{}\",\"target\":\"{}\"}},\n  \"reference\": {{\"repository\": \"c4us4l1ty/odderon\", \"revision\": \"{HELICITY_REV}\"}},\n  \"cost_note\": \"Method-specific counters only; no cross-method rank or wall-clock claim\",\n  \"cases\": [\n",
+        json_string(env!("CARGO_PKG_NAME")),
+        json_string(env!("CARGO_PKG_VERSION")),
+        json_string(env!("EIGENSTATE_RUSTC_VERSION")),
+        json_string(env!("EIGENSTATE_TARGET")),
     );
     for (case_index, case) in cases.iter().enumerate() {
         let design = &case.design;
@@ -572,8 +609,10 @@ fn json_report(cases: &[EvaluatedCase]) -> String {
                 .collect::<Vec<_>>()
                 .join(",");
             out.push_str(&format!(
-                "      {{\"name\":\"{}\",\"status\":\"{}\",\"admissible\":{},\"rejection_reasons\":[{}],\"converged\":{},\"finite\":{},\"energy_drift_relative\":{},\"angular_momentum_drift_relative\":{},\"position_return_error_km\":{},\"solver_disagreement_km\":{},\"newton_iterations\":{},\"newton_residual\":{},\"accepted_steps\":{},\"rejected_steps\":{}}}{comma}\n",
+                "      {{\"name\":\"{}\",\"adapter\":\"{}\",\"parameters\":{},\"status\":\"{}\",\"admissible\":{},\"rejection_reasons\":[{}],\"converged\":{},\"finite\":{},\"energy_drift_relative\":{},\"angular_momentum_drift_relative\":{},\"position_return_error_km\":{},\"solver_disagreement_km\":{},\"newton_iterations\":{},\"newton_residual\":{},\"accepted_steps\":{},\"rejected_steps\":{}}}{comma}\n",
                 row.name,
+                row.candidate.adapter(),
+                row.candidate.parameters_json(),
                 if row.admissible { "admissible" } else { "rejected" },
                 row.admissible,
                 reasons,
@@ -872,6 +911,12 @@ mod tests {
         ];
         let report = json_report(&cases);
         assert!(report.contains("eigenstate-orbit-report-v1"));
+        assert!(report.contains(env!("EIGENSTATE_RUSTC_VERSION")));
+        assert!(report.contains(env!("EIGENSTATE_TARGET")));
+        assert!(report.contains("\"adapter\":\"helicity_astro::propagate\""));
+        assert!(report.contains("\"adapter\":\"helicity_astro::integrate::integrate_j2\""));
+        assert!(report.contains(&format!("\"j2\":{}", json_number(0.0))));
+        assert!(report.contains(&format!("\"relative_tolerance\":{}", json_number(1e-12))));
         assert_eq!(report.matches("\"input_file\":").count(), 2);
         assert_eq!(
             report.matches("\"name\":\"universal_variables\"").count(),
