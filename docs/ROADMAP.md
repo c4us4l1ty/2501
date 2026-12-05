@@ -22,33 +22,23 @@ Completion is not “the compiler can rewrite itself” or “the language can e
 
 ### M0 — Prove the design-space thesis with a real kernel · **DONE, narrow pilot**
 
-**Built:** `eigenstate/` parses one line-oriented `.es` declaration, pins Helicity at a fixed Git revision, and runs two existing Earth two-body solvers: universal-variable propagation and Dormand–Prince with `J2 = 0`.
+**Built:** `eigenstate/` parses line-oriented `.es` declarations (multiple files per CLI invocation), pins Helicity at a fixed Git revision, and runs two existing Earth two-body solvers: universal-variable propagation and Dormand–Prince with `J2 = 0`.
 
-**Current evidence:** twelve Rust tests pass locally; two period-return fixtures, parser rejection cases, aggregate serialization, an over-strict constraint, and a real integrator no-progress failure with peer-result retention are covered. A two-file CLI run yields two cases and four admissible candidate rows. A stricter second case demonstrated a retained passing candidate beside a rejected candidate with a recorded reason. A JSON report records source identity, the pinned kernel revision, inputs, limits, and method-specific counters. There is no wall-clock claim and no ranking of unlike counters.
+**Current evidence:** twenty-two Rust tests pass locally (twenty-one unit tests plus one CLI integration test), including a ten-file syntax conformance corpus; parser whitespace/comments, candidate-argument order, duplicate declarations, domain rejection with source lines, missing declarations at EOF, two period-return cases, aggregate serialization, and a real integrator no-progress failure with peer-result retention are covered. A two-file CLI run yields two cases and four admissible candidate rows. A stricter second case demonstrated a retained passing candidate beside a rejected candidate with a recorded reason. A JSON report records source identity, the pinned kernel revision, inputs, limits, and method-specific counters. There is no wall-clock claim and no ranking of unlike counters.
 
-**Still open:** the pilot is not a general compiler, its syntax is provisional, and its value over Rust-only tests has not yet been demonstrated. Rust 1.88 was used locally; the declared Rust 1.83 minimum passes the Eigenstate CI workflow on the current branch.
+**Still open:** the pilot is not a general compiler, the v0.1 contract is limited to the current parser subset, and its value over Rust-only tests has not yet been demonstrated. Rust 1.88 was used locally; the declared Rust 1.83 minimum passes the Eigenstate CI workflow on the current branch.
 
 **Gate to proceed:** keep this case as a regression baseline; do not call the language useful or complete on the strength of this one example.
 
-### M1 — Freeze the v0 language contract · **IN PROGRESS**
+### M1 — Freeze the v0 language contract · **DONE FOR THE PILOT SUBSET**
 
-A first, explicitly pilot-scoped contract is now written in [`SYNTAX-v0.1.md`](SYNTAX-v0.1.md). Before treating it as stable or expanding the parser, finish conformance tests and review its rules for:
+The pilot-scoped contract is in [`SYNTAX-v0.1.md`](SYNTAX-v0.1.md). Its grammar now matches parser behavior for ASCII horizontal whitespace, comments, and either candidate-argument order. The document specifies declaration roles, evaluation order, units, hard requirements, and the boundary between observations/tests and proofs or external measurements. Domain and missing-declaration diagnostics carry source/EOF lines. Twenty-one tests pass, including a ten-file accepted/rejected syntax corpus. This closes M1 only for the current two-body pilot subset; it does not freeze the eventual Eigenstate language.
 
-- lexical rules, comments, identifiers, errors, and versioning;
-- the meaning and evaluation order of `design`, `law`, `candidate`, and `require`;
-- units and dimensional checking for every supported quantity;
-- how assumptions, hard constraints, empirical tests, and objectives differ;
-- deterministic semantics and which runtime/environment effects are forbidden or explicitly declared;
-- candidate identity, failure isolation, evidence provenance, and report schema;
-- how the language rejects unknown syntax or semantics rather than silently ignoring them.
+**Exit evidence:** the parser and conformance fixtures agree on accepted/rejected declarations; wrong units, law/variation mismatches, duplicates, malformed syntax, and invalid domains fail with actionable source-aware diagnostics. Any new grammar construct reopens this contract review before implementation.
 
-**Deliverables:** versioned grammar, AST model, diagnostics with source locations, conformance fixtures, and an explicit statement of what is a proof, a test, or a measurement.
+### M2 — Make the evaluator a real finite design-space engine · **CLI OUTCOME MODEL IN PROGRESS**
 
-**Exit gate:** independent implementations or a parser plus a conformance suite agree on the same accepted/rejected declarations; invalid units and law/variation mismatches fail with actionable diagnostics. Keep the grammar small until this is true.
-
-### M2 — Make the evaluator a real finite design-space engine · **FIRST CLI MATRIX IN PROGRESS**
-
-The CLI now accepts multiple independent `.es` files as a finite case matrix. Candidate execution records per-candidate rejection reasons and keeps failed numerical outputs as JSON `null` metrics instead of dropping the row. Regression fixture `tests/fixtures/dopri_nonconvergent.es` exercises an actual Dormand–Prince no-progress result while preserving the universal-variable candidate's admissible outcome. This is a first increment, not a complete evaluator architecture: the declaration still fixes two adapters and there are no explicit refused/unsupported states. The report now includes compiler/target identity plus adapter paths and candidate parameters. The minimum-toolchain workflow passes on Rust 1.83; cross-platform behavior remains untested.
+The CLI accepts multiple independent `.es` files as a finite case matrix. Candidate statuses distinguish `admissible`, constraint `rejected`, and execution `failed`; case/report outcomes cover all-admissible, partial, no-admissible, and execution-failed runs. CLI integration coverage checks passing, partial, no-admissible, actual solver-failure, and malformed-input invocations. Malformed, refused, unsupported, and unreadable inputs are serialized as typed case records (with source fingerprint when readable); one bad file no longer erases valid sibling evidence. Repeated identical input is asserted byte-stable. The declaration still fixes two adapters and objectives remain out of scope; Rust 1.83 CI must pass the expanded typed-outcome tests before M2 is closed, while cross-platform behavior remains untested.
 
 **Deliverables:**
 
@@ -148,4 +138,4 @@ The larger post-human vision remains a research horizon. It does not block a use
 
 ## Working order
 
-**Now:** M0 is complete as a narrow pilot; M1's pilot syntax contract is written and conformance work continues. M2 has its first CLI matrix/report increment, but candidate execution failure isolation and evidence completeness remain open. Finish those tests before broadening cases or advancing to M3/M4. Only later consider the unimplemented 4,000-light-year path (M5), extra backends (M6), or governed evolution (M7). M8 follows real use, not branding-first registration.
+**Now:** M0 and the pilot-scoped M1 contract are complete. M2 now records all-pass, partial, no-admissible, solver-failure, malformed, refused, unsupported, and unreadable-input outcomes; CLI tests verify mixed-file retention and byte-stable repeated reports. Run the expanded outcome tests on Rust 1.83 CI before closing M2. Do not broaden the orbital case matrix (M3) or start integration work (M4) until that reproducibility gate passes. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work; M8 follows real use, not branding-first registration.

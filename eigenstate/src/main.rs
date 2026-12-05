@@ -81,7 +81,95 @@ struct ResultRow {
     name: &'static str,
     metrics: Metrics,
     admissible: bool,
+    execution_failed: bool,
     rejection_reasons: Vec<String>,
+}
+
+impl ResultRow {
+    fn status(&self) -> &'static str {
+        if self.admissible {
+            "admissible"
+        } else if self.execution_failed {
+            "failed"
+        } else {
+            "rejected"
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InputDisposition {
+    Failed,
+    Refused,
+    Unsupported,
+    Malformed,
+}
+
+impl InputDisposition {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Failed => "failed",
+            Self::Refused => "refused",
+            Self::Unsupported => "unsupported",
+            Self::Malformed => "malformed_input",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ParseDiagnostic {
+    disposition: InputDisposition,
+    message: String,
+}
+
+impl ParseDiagnostic {
+    fn classify(message: String) -> Self {
+        let disposition = if [
+            "unknown candidate",
+            "unknown candidate argument",
+            "unknown field",
+            "unknown requirement",
+            "v0 supports only",
+        ]
+        .iter()
+        .any(|marker| message.contains(marker))
+        {
+            InputDisposition::Unsupported
+        } else if [
+            "semi-major axis must be finite and positive",
+            "initial v0 orbit must be elliptic",
+            "inclination must be finite",
+            "elapsed time must be finite and positive",
+            "requirement bound must be finite and positive",
+            "relative_tolerance must be finite and positive",
+            "this design declares the `two_body` law",
+        ]
+        .iter()
+        .any(|marker| message.contains(marker))
+        {
+            InputDisposition::Refused
+        } else {
+            InputDisposition::Malformed
+        };
+        Self {
+            disposition,
+            message,
+        }
+    }
+}
+
+impl std::fmt::Display for ParseDiagnostic {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::ops::Deref for ParseDiagnostic {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.message
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -92,8 +180,91 @@ struct EvaluatedCase {
     rows: Vec<ResultRow>,
 }
 
+#[derive(Clone, Debug)]
+struct InputIssue {
+    input: String,
+    source_fingerprint: Option<u64>,
+    disposition: InputDisposition,
+    message: String,
+}
+
+#[derive(Clone, Debug)]
+enum ReportCase {
+    Evaluated(EvaluatedCase),
+    InputIssue(InputIssue),
+}
+
+fn evaluated_case_outcome(rows: &[ResultRow]) -> &'static str {
+    if rows.iter().all(|row| row.admissible) {
+        "all_admissible"
+    } else if rows.iter().any(|row| row.admissible) {
+        "partial"
+    } else if rows.iter().any(|row| row.execution_failed) {
+        "execution_failed"
+    } else {
+        "no_admissible_candidate"
+    }
+}
+
+fn case_outcome(case: &ReportCase) -> &'static str {
+    match case {
+        ReportCase::Evaluated(case) => evaluated_case_outcome(&case.rows),
+        ReportCase::InputIssue(issue) => issue.disposition.as_str(),
+    }
+}
+
+fn aggregate_outcome(cases: &[ReportCase]) -> &'static str {
+    if cases.is_empty() {
+        return "failed";
+    }
+    if cases
+        .iter()
+        .all(|case| matches!(case, ReportCase::Evaluated(evaluated) if evaluated.rows.iter().all(|row| row.admissible)))
+    {
+        return "all_admissible";
+    }
+    if cases.iter().any(|case| {
+        matches!(case, ReportCase::InputIssue(issue) if issue.disposition == InputDisposition::Failed)
+    }) {
+        return "failed";
+    }
+    if cases.iter().any(|case| {
+        matches!(case, ReportCase::Evaluated(evaluated) if evaluated.rows.iter().any(|row| row.execution_failed))
+    }) {
+        return "execution_failed";
+    }
+    for disposition in [
+        InputDisposition::Unsupported,
+        InputDisposition::Refused,
+        InputDisposition::Malformed,
+    ] {
+        if cases.iter().any(|case| {
+            matches!(case, ReportCase::InputIssue(issue) if issue.disposition == disposition)
+        }) {
+            return disposition.as_str();
+        }
+    }
+    let rows = cases
+        .iter()
+        .filter_map(|case| match case {
+            ReportCase::Evaluated(evaluated) => Some(evaluated.rows.as_slice()),
+            ReportCase::InputIssue(_) => None,
+        })
+        .flatten()
+        .collect::<Vec<_>>();
+    if !rows.is_empty() && rows.iter().all(|row| !row.admissible) {
+        "no_admissible_candidate"
+    } else {
+        "partial"
+    }
+}
+
+fn trim_horizontal(value: &str) -> &str {
+    value.trim_matches(|character| character == ' ' || character == '\t')
+}
+
 fn parse_number_and_unit(value: &str, expected_unit: &str, line: usize) -> Result<f64, String> {
-    let mut parts = value.split_whitespace();
+    let mut parts = value.split_ascii_whitespace();
     let number = parts
         .next()
         .ok_or_else(|| format!("line {line}: expected a number followed by `{expected_unit}`"))?;
@@ -111,8 +282,8 @@ fn parse_number_and_unit(value: &str, expected_unit: &str, line: usize) -> Resul
 }
 
 fn parse_dimensionless(value: &str, line: usize) -> Result<f64, String> {
-    let value = value.trim();
-    if value.split_whitespace().count() != 1 {
+    let value = trim_horizontal(value);
+    if value.split_ascii_whitespace().count() != 1 {
         return Err(format!(
             "line {line}: expected a dimensionless number, got `{value}`"
         ));
@@ -123,7 +294,7 @@ fn parse_dimensionless(value: &str, line: usize) -> Result<f64, String> {
 }
 
 fn parse_candidate(value: &str, line: usize) -> Result<CandidateSpec, String> {
-    let value = value.trim();
+    let value = trim_horizontal(value);
     if value == "universal_variables" {
         return Ok(CandidateSpec::UniversalVariables);
     }
@@ -143,13 +314,16 @@ fn parse_candidate(value: &str, line: usize) -> Result<CandidateSpec, String> {
             .split_once('=')
             .ok_or_else(|| format!("line {line}: expected `key=value` in candidate arguments"))?;
         let number = parse_dimensionless(raw, line)?;
-        match key.trim() {
+        match trim_horizontal(key) {
             "j2" if j2.is_none() => j2 = Some(number),
             "relative_tolerance" if relative_tolerance.is_none() => {
                 relative_tolerance = Some(number)
             }
             "j2" | "relative_tolerance" => {
-                return Err(format!("line {line}: duplicate `{}` argument", key.trim()))
+                return Err(format!(
+                    "line {line}: duplicate `{}` argument",
+                    trim_horizontal(key)
+                ))
             }
             unknown => {
                 return Err(format!(
@@ -186,22 +360,24 @@ fn is_ascii_identifier(value: &str) -> bool {
 fn value_after_colon<'a>(line: &'a str, expected_key: &str) -> Option<&'a str> {
     let (key, raw_value) = line.split_once(':')?;
     let first = raw_value.chars().next()?;
-    if key.trim() == expected_key && (first == ' ' || first == '\t') {
-        Some(raw_value.trim())
+    if trim_horizontal(key) == expected_key && (first == ' ' || first == '\t') {
+        Some(trim_horizontal(raw_value))
     } else {
         None
     }
 }
 
-fn parse_design(source: &str) -> Result<Design, String> {
+fn parse_design_text(source: &str) -> Result<Design, String> {
     let mut design = Design::default();
     let mut saw_header = false;
     let mut saw_end = false;
     let mut seen = Vec::<String>::new();
+    let eof_line = source.lines().count() + 1;
 
     for (index, raw_line) in source.lines().enumerate() {
         let line_no = index + 1;
-        let line = raw_line.split('#').next().unwrap_or("").trim();
+        let line = raw_line.split('#').next().unwrap_or("");
+        let line = trim_horizontal(line);
         if line.is_empty() {
             continue;
         }
@@ -209,16 +385,24 @@ fn parse_design(source: &str) -> Result<Design, String> {
             return Err(format!("line {line_no}: content after `end`"));
         }
         if !saw_header {
-            let mut words = line.split_whitespace();
-            if words.next() != Some("design") {
+            let Some(rest) = line.strip_prefix("design") else {
                 return Err(format!(
                     "line {line_no}: file must begin with `design <name>`"
                 ));
-            }
-            let Some(name) = words.next() else {
-                return Err(format!("line {line_no}: missing design name"));
             };
-            if words.next().is_some() || !is_ascii_identifier(name) {
+            if rest.is_empty() {
+                return Err(format!("line {line_no}: missing design name"));
+            }
+            if !matches!(rest.chars().next(), Some(' ' | '\t')) {
+                return Err(format!(
+                    "line {line_no}: expected horizontal whitespace after `design`"
+                ));
+            }
+            let name = trim_horizontal(rest);
+            if name.is_empty() {
+                return Err(format!("line {line_no}: missing design name"));
+            }
+            if !is_ascii_identifier(name) {
                 return Err(format!(
                     "line {line_no}: design name must be an ASCII identifier"
                 ));
@@ -232,13 +416,13 @@ fn parse_design(source: &str) -> Result<Design, String> {
             continue;
         }
         if let Some((key, raw_value)) = line.split_once(':') {
-            if ["law", "candidate", "require"].contains(&key.trim())
+            if ["law", "candidate", "require"].contains(&trim_horizontal(key))
                 && !raw_value.starts_with(' ')
                 && !raw_value.starts_with('\t')
             {
                 return Err(format!(
                     "line {line_no}: expected whitespace after `{}`:",
-                    key.trim()
+                    trim_horizontal(key)
                 ));
             }
         }
@@ -246,7 +430,7 @@ fn parse_design(source: &str) -> Result<Design, String> {
             if !design.law.is_empty() {
                 return Err(format!("line {line_no}: duplicate law declaration"));
             }
-            design.law = rest.trim().to_owned();
+            design.law = trim_horizontal(rest).to_owned();
             if design.law != "two_body" {
                 return Err(format!(
                     "line {line_no}: v0 supports only the `two_body` law, got `{}`",
@@ -273,7 +457,7 @@ fn parse_design(source: &str) -> Result<Design, String> {
                     "line {line_no}: requirement bound must be finite and positive"
                 ));
             }
-            let slot = match key.trim() {
+            let slot = match trim_horizontal(key) {
                 "energy_drift_relative" => &mut design.limits.energy_drift_relative,
                 "angular_momentum_drift_relative" => {
                     &mut design.limits.angular_momentum_drift_relative
@@ -284,7 +468,7 @@ fn parse_design(source: &str) -> Result<Design, String> {
             if slot.replace(value).is_some() {
                 return Err(format!(
                     "line {line_no}: duplicate requirement `{}`",
-                    key.trim()
+                    trim_horizontal(key)
                 ));
             }
             continue;
@@ -295,55 +479,82 @@ fn parse_design(source: &str) -> Result<Design, String> {
                 "line {line_no}: expected a declaration or `key: value`"
             ));
         };
-        let key = key.trim();
+        let key = trim_horizontal(key);
         if !raw_value.starts_with(' ') && !raw_value.starts_with('\t') {
             return Err(format!(
                 "line {line_no}: expected whitespace after `{key}:`"
             ));
         }
-        let raw_value = raw_value.trim();
+        let raw_value = trim_horizontal(raw_value);
         if seen.iter().any(|item| item == key) {
             return Err(format!("line {line_no}: duplicate field `{key}`"));
         }
         seen.push(key.to_owned());
         match key {
             "a" => {
-                design.semi_major_axis_km =
-                    Some(parse_number_and_unit(raw_value.trim(), "km", line_no)?)
+                let value = parse_number_and_unit(raw_value, "km", line_no)?;
+                if !value.is_finite() || value <= 0.0 {
+                    return Err(format!(
+                        "line {line_no}: semi-major axis must be finite and positive"
+                    ));
+                }
+                design.semi_major_axis_km = Some(value);
             }
-            "e" => design.eccentricity = Some(parse_dimensionless(raw_value, line_no)?),
+            "e" => {
+                let value = parse_dimensionless(raw_value, line_no)?;
+                if !value.is_finite() || !(0.0..1.0).contains(&value) {
+                    return Err(format!(
+                        "line {line_no}: the initial v0 orbit must be elliptic: 0 <= e < 1"
+                    ));
+                }
+                design.eccentricity = Some(value);
+            }
             "i" => {
-                design.inclination_rad =
-                    Some(parse_number_and_unit(raw_value.trim(), "rad", line_no)?)
+                let value = parse_number_and_unit(raw_value, "rad", line_no)?;
+                if !value.is_finite() || !(0.0..=core::f64::consts::PI).contains(&value) {
+                    return Err(format!(
+                        "line {line_no}: inclination must be finite and in [0, pi] radians"
+                    ));
+                }
+                design.inclination_rad = Some(value);
             }
             "elapsed" => {
-                design.elapsed_s = Some(parse_number_and_unit(raw_value.trim(), "s", line_no)?)
+                let value = parse_number_and_unit(raw_value, "s", line_no)?;
+                if !value.is_finite() || value <= 0.0 {
+                    return Err(format!(
+                        "line {line_no}: elapsed time must be finite and positive"
+                    ));
+                }
+                design.elapsed_s = Some(value);
             }
             _ => return Err(format!("line {line_no}: unknown field `{key}`")),
         }
     }
 
-    if !saw_header || !saw_end {
-        return Err("design must have a `design <name>` header and a final `end`".to_owned());
+    if !saw_header {
+        return Err(format!(
+            "line {eof_line}: file must begin with `design <name>`"
+        ));
+    }
+    if !saw_end {
+        return Err(format!("line {eof_line}: design must end with `end`"));
     }
     if design.law != "two_body" {
-        return Err("design is missing `law: two_body`".to_owned());
+        return Err(format!(
+            "line {eof_line}: design is missing `law: two_body`"
+        ));
     }
-    let a = design.semi_major_axis_km.ok_or("design is missing `a`")?;
-    let e = design.eccentricity.ok_or("design is missing `e`")?;
-    let i = design.inclination_rad.ok_or("design is missing `i`")?;
-    let elapsed = design.elapsed_s.ok_or("design is missing `elapsed`")?;
-    if !a.is_finite() || a <= 0.0 {
-        return Err("semi-major axis must be finite and positive".to_owned());
+    if design.semi_major_axis_km.is_none() {
+        return Err(format!("line {eof_line}: design is missing `a`"));
     }
-    if !e.is_finite() || !(0.0..1.0).contains(&e) {
-        return Err("the initial v0 orbit must be elliptic: 0 <= e < 1".to_owned());
+    if design.eccentricity.is_none() {
+        return Err(format!("line {eof_line}: design is missing `e`"));
     }
-    if !i.is_finite() || !(0.0..=core::f64::consts::PI).contains(&i) {
-        return Err("inclination must be finite and in [0, pi] radians".to_owned());
+    if design.inclination_rad.is_none() {
+        return Err(format!("line {eof_line}: design is missing `i`"));
     }
-    if !elapsed.is_finite() || elapsed <= 0.0 {
-        return Err("elapsed time must be finite and positive".to_owned());
+    if design.elapsed_s.is_none() {
+        return Err(format!("line {eof_line}: design is missing `elapsed`"));
     }
     let universal_count = design
         .candidates
@@ -356,18 +567,23 @@ fn parse_design(source: &str) -> Result<Design, String> {
         .filter(|candidate| matches!(candidate, CandidateSpec::DormandPrince54 { .. }))
         .count();
     if universal_count != 1 || dopri_count != 1 || design.candidates.len() != 2 {
-        return Err(
-            "the v0 solver comparison requires exactly one `universal_variables` and one `dormand_prince54` candidate"
-                .to_owned(),
-        );
+        return Err(format!(
+            "line {eof_line}: the v0 solver comparison requires exactly one `universal_variables` and one `dormand_prince54` candidate"
+        ));
     }
     if design.limits.energy_drift_relative.is_none()
         || design.limits.angular_momentum_drift_relative.is_none()
         || design.limits.position_return_error_km.is_none()
     {
-        return Err("design must declare all three v0 requirements".to_owned());
+        return Err(format!(
+            "line {eof_line}: design must declare all three v0 requirements"
+        ));
     }
     Ok(design)
+}
+
+fn parse_design(source: &str) -> Result<Design, ParseDiagnostic> {
+    parse_design_text(source).map_err(ParseDiagnostic::classify)
 }
 
 fn initial_state(design: &Design) -> State {
@@ -504,6 +720,7 @@ fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
             },
         };
         outputs.push((name, output));
+        let execution_failed = execution_failure.is_some() || !metrics.converged || !metrics.finite;
         let mut rejection_reasons = Vec::new();
         if let Some(reason) = execution_failure {
             rejection_reasons.push(reason);
@@ -546,6 +763,7 @@ fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
             name,
             metrics,
             admissible: is_admissible,
+            execution_failed,
             rejection_reasons,
         });
     }
@@ -567,68 +785,88 @@ fn evaluate(design: &Design) -> Result<Vec<ResultRow>, String> {
     Ok(rows)
 }
 
-fn json_report(cases: &[EvaluatedCase]) -> String {
+fn json_report(cases: &[ReportCase]) -> String {
     let mut out = format!(
-        "{{\n  \"schema\": \"eigenstate-orbit-report-v1\",\n  \"producer\": {{\"package\":\"{}\",\"version\":\"{}\",\"rustc\":\"{}\",\"target\":\"{}\"}},\n  \"reference\": {{\"repository\": \"c4us4l1ty/odderon\", \"revision\": \"{HELICITY_REV}\"}},\n  \"cost_note\": \"Method-specific counters only; no cross-method rank or wall-clock claim\",\n  \"cases\": [\n",
+        "{{\n  \"schema\": \"eigenstate-orbit-report-v1\",\n  \"outcome\":\"{}\",\n  \"producer\": {{\"package\":\"{}\",\"version\":\"{}\",\"rustc\":\"{}\",\"target\":\"{}\"}},\n  \"reference\": {{\"repository\": \"c4us4l1ty/odderon\", \"revision\": \"{HELICITY_REV}\"}},\n  \"cost_note\": \"Method-specific counters only; no cross-method rank or wall-clock claim\",\n  \"cases\": [\n",
+        aggregate_outcome(cases),
         json_string(env!("CARGO_PKG_NAME")),
         json_string(env!("CARGO_PKG_VERSION")),
         json_string(env!("EIGENSTATE_RUSTC_VERSION")),
         json_string(env!("EIGENSTATE_TARGET")),
     );
-    for (case_index, case) in cases.iter().enumerate() {
-        let design = &case.design;
+    for (case_index, record) in cases.iter().enumerate() {
         let case_comma = if case_index + 1 == cases.len() {
             ""
         } else {
             ","
         };
-        out.push_str(&format!(
-            "    {{\"input_file\":\"{}\",\"design\":\"{}\",\"source_fingerprint_fnv1a64\":\"{:016x}\",\"law\":\"two_body\",\"body\":\"Earth\",\"input\":{{\"semi_major_axis_km\":{},\"eccentricity\":{},\"inclination_rad\":{},\"elapsed_s\":{}}},\"requirements\":{{\"energy_drift_relative\":{},\"angular_momentum_drift_relative\":{},\"position_return_error_km\":{}}},\"candidates\":[\n",
-            json_string(&case.input),
-            design.name,
-            case.source_fingerprint,
-            json_number(design.semi_major_axis_km.expect("validated")),
-            json_number(design.eccentricity.expect("validated")),
-            json_number(design.inclination_rad.expect("validated")),
-            json_number(design.elapsed_s.expect("validated")),
-            json_number(design.limits.energy_drift_relative.expect("validated")),
-            json_number(design.limits.angular_momentum_drift_relative.expect("validated")),
-            json_number(design.limits.position_return_error_km.expect("validated")),
-        ));
-        for (index, row) in case.rows.iter().enumerate() {
-            let m = &row.metrics;
-            let comma = if index + 1 == case.rows.len() {
-                ""
-            } else {
-                ","
-            };
-            let reasons = row
-                .rejection_reasons
-                .iter()
-                .map(|reason| format!("\"{}\"", json_string(reason)))
-                .collect::<Vec<_>>()
-                .join(",");
-            out.push_str(&format!(
-                "      {{\"name\":\"{}\",\"adapter\":\"{}\",\"parameters\":{},\"status\":\"{}\",\"admissible\":{},\"rejection_reasons\":[{}],\"converged\":{},\"finite\":{},\"energy_drift_relative\":{},\"angular_momentum_drift_relative\":{},\"position_return_error_km\":{},\"solver_disagreement_km\":{},\"newton_iterations\":{},\"newton_residual\":{},\"accepted_steps\":{},\"rejected_steps\":{}}}{comma}\n",
-                row.name,
-                row.candidate.adapter(),
-                row.candidate.parameters_json(),
-                if row.admissible { "admissible" } else { "rejected" },
-                row.admissible,
-                reasons,
-                m.converged,
-                m.finite,
-                json_number(m.energy_drift_relative),
-                json_number(m.angular_momentum_drift_relative),
-                json_number(m.position_return_error_km),
-                optional_float(m.solver_disagreement_km),
-                optional_u32(m.newton_iterations),
-                optional_float(m.newton_residual),
-                optional_u32(m.accepted_steps),
-                optional_u32(m.rejected_steps),
-            ));
+        match record {
+            ReportCase::InputIssue(issue) => {
+                let fingerprint = issue
+                    .source_fingerprint
+                    .map_or_else(|| "null".to_owned(), |value| format!("\"{value:016x}\""));
+                out.push_str(&format!(
+                    "    {{\"input_file\":\"{}\",\"outcome\":\"{}\",\"source_fingerprint_fnv1a64\":{},\"diagnostic\":\"{}\",\"candidates\":[]}}{case_comma}\n",
+                    json_string(&issue.input),
+                    issue.disposition.as_str(),
+                    fingerprint,
+                    json_string(&issue.message),
+                ));
+            }
+            ReportCase::Evaluated(case) => {
+                let design = &case.design;
+                out.push_str(&format!(
+                    "    {{\"input_file\":\"{}\",\"design\":\"{}\",\"outcome\":\"{}\",\"source_fingerprint_fnv1a64\":\"{:016x}\",\"law\":\"two_body\",\"body\":\"Earth\",\"input\":{{\"semi_major_axis_km\":{},\"eccentricity\":{},\"inclination_rad\":{},\"elapsed_s\":{}}},\"requirements\":{{\"energy_drift_relative\":{},\"angular_momentum_drift_relative\":{},\"position_return_error_km\":{}}},\"candidates\":[\n",
+                    json_string(&case.input),
+                    design.name,
+                    case_outcome(record),
+                    case.source_fingerprint,
+                    json_number(design.semi_major_axis_km.expect("validated")),
+                    json_number(design.eccentricity.expect("validated")),
+                    json_number(design.inclination_rad.expect("validated")),
+                    json_number(design.elapsed_s.expect("validated")),
+                    json_number(design.limits.energy_drift_relative.expect("validated")),
+                    json_number(design.limits.angular_momentum_drift_relative.expect("validated")),
+                    json_number(design.limits.position_return_error_km.expect("validated")),
+                ));
+                for (index, row) in case.rows.iter().enumerate() {
+                    let m = &row.metrics;
+                    let comma = if index + 1 == case.rows.len() {
+                        ""
+                    } else {
+                        ","
+                    };
+                    let reasons = row
+                        .rejection_reasons
+                        .iter()
+                        .map(|reason| format!("\"{}\"", json_string(reason)))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    out.push_str(&format!(
+                        "      {{\"name\":\"{}\",\"adapter\":\"{}\",\"parameters\":{},\"status\":\"{}\",\"admissible\":{},\"rejection_reasons\":[{}],\"converged\":{},\"finite\":{},\"energy_drift_relative\":{},\"angular_momentum_drift_relative\":{},\"position_return_error_km\":{},\"solver_disagreement_km\":{},\"newton_iterations\":{},\"newton_residual\":{},\"accepted_steps\":{},\"rejected_steps\":{}}}{comma}\n",
+                        row.name,
+                        row.candidate.adapter(),
+                        row.candidate.parameters_json(),
+                        row.status(),
+                        row.admissible,
+                        reasons,
+                        m.converged,
+                        m.finite,
+                        json_number(m.energy_drift_relative),
+                        json_number(m.angular_momentum_drift_relative),
+                        json_number(m.position_return_error_km),
+                        optional_float(m.solver_disagreement_km),
+                        optional_u32(m.newton_iterations),
+                        optional_float(m.newton_residual),
+                        optional_u32(m.accepted_steps),
+                        optional_u32(m.rejected_steps),
+                    ));
+                }
+                out.push_str("    ]}");
+                out.push_str(case_comma);
+                out.push('\n');
+            }
         }
-        out.push_str(&format!("    ]}}{case_comma}\n"));
     }
     out.push_str("  ]\n}\n");
     out
@@ -699,52 +937,98 @@ fn run() -> Result<(), String> {
     };
     let mut cases = Vec::new();
     for path in paths {
-        let source = fs::read_to_string(&path).map_err(|error| format!("{path}: {error}"))?;
-        let design = parse_design(&source).map_err(|error| format!("{path}: {error}"))?;
-        let rows = evaluate(&design)?;
-        cases.push(EvaluatedCase {
+        let source = match fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(error) => {
+                cases.push(ReportCase::InputIssue(InputIssue {
+                    input: path,
+                    source_fingerprint: None,
+                    disposition: InputDisposition::Failed,
+                    message: format!("could not read input: {error}"),
+                }));
+                continue;
+            }
+        };
+        let source_fingerprint = fnv1a64(source.as_bytes());
+        let design = match parse_design(&source) {
+            Ok(design) => design,
+            Err(error) => {
+                cases.push(ReportCase::InputIssue(InputIssue {
+                    input: path,
+                    source_fingerprint: Some(source_fingerprint),
+                    disposition: error.disposition,
+                    message: error.message,
+                }));
+                continue;
+            }
+        };
+        let rows = match evaluate(&design) {
+            Ok(rows) => rows,
+            Err(message) => {
+                cases.push(ReportCase::InputIssue(InputIssue {
+                    input: path,
+                    source_fingerprint: Some(source_fingerprint),
+                    disposition: InputDisposition::Failed,
+                    message,
+                }));
+                continue;
+            }
+        };
+        cases.push(ReportCase::Evaluated(EvaluatedCase {
             input: path,
             design,
-            source_fingerprint: fnv1a64(source.as_bytes()),
+            source_fingerprint,
             rows,
-        });
+        }));
     }
 
     for case in &cases {
-        println!("case: {} ({})", case.design.name, case.input);
-        println!("law: {} (Earth, km, s)", case.design.law);
-        println!(
-            "period: {:.9} s",
-            period(case.design.semi_major_axis_km.unwrap(), mu::EARTH)
-        );
-        println!(
-            "candidate work counters are method-specific; they are not ranked against each other"
-        );
-        for row in &case.rows {
-            println!(
-                "{}: {} | energy drift {:.3e} | angular-momentum drift {:.3e} | return error {:.6e} km | Newton iterations {:?} | DOPRI accepted/rejected {:?}/{:?}{}",
-                row.name,
-                if row.admissible { "ADMISSIBLE" } else { "REJECTED" },
-                row.metrics.energy_drift_relative,
-                row.metrics.angular_momentum_drift_relative,
-                row.metrics.position_return_error_km,
-                row.metrics.newton_iterations,
-                row.metrics.accepted_steps,
-                row.metrics.rejected_steps,
-                if row.rejection_reasons.is_empty() { String::new() } else { format!(" | {}", row.rejection_reasons.join("; ")) },
-            );
+        match case {
+            ReportCase::InputIssue(issue) => {
+                eprintln!(
+                    "input: {} | {} | {}",
+                    issue.input,
+                    issue.disposition.as_str(),
+                    issue.message
+                );
+            }
+            ReportCase::Evaluated(case) => {
+                println!("case: {} ({})", case.design.name, case.input);
+                println!("outcome: {}", evaluated_case_outcome(&case.rows));
+                println!("law: {} (Earth, km, s)", case.design.law);
+                println!(
+                    "period: {:.9} s",
+                    period(case.design.semi_major_axis_km.unwrap(), mu::EARTH)
+                );
+                println!(
+                    "candidate work counters are method-specific; they are not ranked against each other"
+                );
+                for row in &case.rows {
+                    println!(
+                        "{}: {} | energy drift {:.3e} | angular-momentum drift {:.3e} | return error {:.6e} km | Newton iterations {:?} | DOPRI accepted/rejected {:?}/{:?}{}",
+                        row.name,
+                        row.status().to_ascii_uppercase(),
+                        row.metrics.energy_drift_relative,
+                        row.metrics.angular_momentum_drift_relative,
+                        row.metrics.position_return_error_km,
+                        row.metrics.newton_iterations,
+                        row.metrics.accepted_steps,
+                        row.metrics.rejected_steps,
+                        if row.rejection_reasons.is_empty() { String::new() } else { format!(" | {}", row.rejection_reasons.join("; ")) },
+                    );
+                }
+            }
         }
     }
     let report = json_report(&cases);
     fs::write(&report_path, report)
         .map_err(|error| format!("could not write {}: {error}", report_path.display()))?;
+    println!("aggregate outcome: {}", aggregate_outcome(&cases));
     println!("report: {}", report_path.display());
-    if cases
-        .iter()
-        .flat_map(|case| &case.rows)
-        .any(|row| !row.admissible)
-    {
-        return Err("one or more declared candidates failed the design constraints".to_owned());
+    if aggregate_outcome(&cases) != "all_admissible" {
+        return Err(
+            "one or more cases were not fully admissible; inspect the evidence report".to_owned(),
+        );
     }
     Ok(())
 }
@@ -761,6 +1045,52 @@ mod tests {
     use super::*;
 
     const VALID: &str = include_str!("../examples/kepler_period.es");
+
+    #[test]
+    fn syntax_conformance_fixture_corpus_matches_expectations() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance");
+        let fixture_files = |directory: &str| {
+            let mut files = std::fs::read_dir(root.join(directory))
+                .expect("conformance fixture directory")
+                .map(|entry| entry.expect("fixture directory entry").path())
+                .filter(|path| path.extension().is_some_and(|extension| extension == "es"))
+                .collect::<Vec<_>>();
+            files.sort();
+            files
+        };
+
+        let accepted = fixture_files("accepted");
+        assert!(
+            !accepted.is_empty(),
+            "accepted conformance fixtures are required"
+        );
+        for path in accepted {
+            let source = fs::read_to_string(&path).expect("accepted fixture source");
+            parse_design(&source).unwrap_or_else(|error| {
+                panic!("accepted fixture {} failed: {error}", path.display())
+            });
+        }
+
+        let rejected = fixture_files("rejected");
+        assert!(
+            !rejected.is_empty(),
+            "rejected conformance fixtures are required"
+        );
+        for path in rejected {
+            let source = fs::read_to_string(&path).expect("rejected fixture source");
+            let expected = fs::read_to_string(path.with_extension("expect"))
+                .expect("rejected fixture expectation");
+            let error = parse_design(&source)
+                .expect_err("rejected conformance fixture must not be accepted");
+            assert!(
+                error.contains(expected.trim()),
+                "fixture {} expected diagnostic {:?}, got {:?}",
+                path.display(),
+                expected.trim(),
+                error
+            );
+        }
+    }
 
     #[test]
     fn parses_the_reference_design_and_both_variants() {
@@ -780,6 +1110,43 @@ mod tests {
             .replace("candidate: ", "candidate:\t")
             .replace("require: ", "require:\t");
         assert!(parse_design(&tabbed).is_ok());
+    }
+
+    #[test]
+    fn accepts_indentation_trailing_whitespace_and_inline_comments() {
+        let annotated = VALID
+            .lines()
+            .map(|line| format!("  {line}  # comment"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(parse_design(&annotated).is_ok());
+    }
+
+    #[test]
+    fn accepts_candidate_arguments_in_either_order() {
+        let reordered = VALID.replace(
+            "j2=0.0,relative_tolerance=1e-12",
+            "relative_tolerance=1e-12,j2=0.0",
+        );
+        assert!(parse_design(&reordered).is_ok());
+    }
+
+    #[test]
+    fn accepts_inclusive_domain_boundaries() {
+        let boundary = VALID
+            .replace("e: 0.30", "e: 0.0")
+            .replace("i: 0.55 rad", "i: 3.141592653589793 rad");
+        let design = parse_design(&boundary).expect("e=0 and i=pi are valid boundaries");
+        assert_eq!(design.eccentricity, Some(0.0));
+        assert_eq!(design.inclination_rad, Some(core::f64::consts::PI));
+    }
+
+    #[test]
+    fn rejects_non_ascii_whitespace_in_the_header() {
+        let invalid = VALID.replacen("design KeplerPeriod", "design\u{00a0}KeplerPeriod", 1);
+        assert!(parse_design(&invalid)
+            .unwrap_err()
+            .contains("horizontal whitespace after `design`"));
     }
 
     #[test]
@@ -804,6 +1171,112 @@ mod tests {
         assert!(parse_design(&invalid)
             .unwrap_err()
             .contains("content after `end`"));
+    }
+
+    #[test]
+    fn reports_unknown_fields_and_malformed_declarations() {
+        let cases = [
+            (
+                VALID.replace(
+                    "elapsed: 9654.951444789 s",
+                    "mystery: 1\nelapsed: 9654.951444789 s",
+                ),
+                "unknown field `mystery`",
+            ),
+            (
+                VALID.replace(
+                    "energy_drift_relative <= 1e-9",
+                    "energy_drift_relative < 1e-9",
+                ),
+                "requirement must use `<=`",
+            ),
+            (
+                VALID.replace(
+                    "j2=0.0,relative_tolerance",
+                    "j2=0.0,j2=0.0,relative_tolerance",
+                ),
+                "duplicate `j2` argument",
+            ),
+        ];
+        for (invalid, diagnostic) in cases {
+            let error = parse_design(&invalid).expect_err("malformed declaration must fail");
+            assert!(error.starts_with("line "), "{error}");
+            assert!(error.contains(diagnostic), "{error}");
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_fields_laws_requirements_and_candidates() {
+        let cases = [
+            (
+                VALID.replace("a: 9800 km", "a: 9800 km\na: 9700 km"),
+                "duplicate field `a`",
+            ),
+            (
+                VALID.replace("law: two_body", "law: two_body\nlaw: two_body"),
+                "duplicate law declaration",
+            ),
+            (
+                VALID.replace(
+                    "require: energy_drift_relative <= 1e-9",
+                    "require: energy_drift_relative <= 1e-9\nrequire: energy_drift_relative <= 1e-8",
+                ),
+                "duplicate requirement `energy_drift_relative`",
+            ),
+            (
+                VALID.replace(
+                    "candidate: universal_variables",
+                    "candidate: universal_variables\ncandidate: universal_variables",
+                ),
+                "duplicate candidate",
+            ),
+        ];
+        for (invalid, diagnostic) in cases {
+            let error = parse_design(&invalid).expect_err("duplicate declaration must fail");
+            assert!(error.starts_with("line "), "{error}");
+            assert!(error.contains(diagnostic), "{error}");
+        }
+    }
+
+    #[test]
+    fn rejects_out_of_domain_values_with_source_lines() {
+        let cases = [
+            (
+                "a: 9800 km",
+                "a: 0 km",
+                "semi-major axis must be finite and positive",
+            ),
+            ("e: 0.30", "e: 1.0", "0 <= e < 1"),
+            ("i: 0.55 rad", "i: 3.2 rad", "inclination must be finite"),
+            (
+                "elapsed: 9654.951444789 s",
+                "elapsed: -1 s",
+                "elapsed time must be finite and positive",
+            ),
+        ];
+        for (original, replacement, diagnostic) in cases {
+            let invalid = VALID.replace(original, replacement);
+            let error = parse_design(&invalid).expect_err("out-of-domain input must be rejected");
+            assert!(error.starts_with("line "), "{error}");
+            assert!(error.contains(diagnostic), "{error}");
+        }
+    }
+
+    #[test]
+    fn reports_missing_declarations_at_end_of_file() {
+        let missing_field = VALID.replace("elapsed: 9654.951444789 s\n", "");
+        let field_error = parse_design(&missing_field).expect_err("elapsed is required");
+        assert!(field_error.starts_with("line "), "{field_error}");
+        assert!(field_error.contains("missing `elapsed`"), "{field_error}");
+
+        let missing_requirement = VALID.replace("require: position_return_error_km <= 1e-3\n", "");
+        let requirement_error =
+            parse_design(&missing_requirement).expect_err("all v0 requirements are required");
+        assert!(
+            requirement_error.starts_with("line "),
+            "{requirement_error}"
+        );
+        assert!(requirement_error.contains("all three v0 requirements"));
     }
 
     #[test]
@@ -836,6 +1309,16 @@ mod tests {
         let rows = evaluate(&design).expect("evaluation succeeds");
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| row.admissible), "{rows:#?}");
+        assert_eq!(evaluated_case_outcome(&rows), "all_admissible");
+        assert_eq!(
+            aggregate_outcome(&[ReportCase::Evaluated(EvaluatedCase {
+                input: "test.es".to_owned(),
+                design: design.clone(),
+                source_fingerprint: fnv1a64(VALID.as_bytes()),
+                rows: rows.clone(),
+            })]),
+            "all_admissible"
+        );
         assert!(rows
             .iter()
             .any(|row| row.metrics.newton_iterations.is_some()));
@@ -856,6 +1339,7 @@ mod tests {
         let design = parse_design(&constrained).expect("syntactically valid stricter design");
         let rows = evaluate(&design).expect("both candidates execute");
         assert!(rows.iter().all(|row| !row.admissible), "{rows:#?}");
+        assert_eq!(evaluated_case_outcome(&rows), "no_admissible_candidate");
         assert!(rows.iter().all(|row| row
             .rejection_reasons
             .iter()
@@ -871,6 +1355,8 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows[0].admissible, "{:#?}", rows[0]);
         assert!(!rows[1].admissible, "{:#?}", rows[1]);
+        assert_eq!(rows[1].status(), "failed");
+        assert_eq!(evaluated_case_outcome(&rows), "partial");
         assert!(!rows[1].metrics.converged);
         assert!(rows[1]
             .rejection_reasons
@@ -881,12 +1367,12 @@ mod tests {
             .iter()
             .any(|reason| reason.contains("position_return_error_km")));
 
-        let report = json_report(&[EvaluatedCase {
+        let report = json_report(&[ReportCase::Evaluated(EvaluatedCase {
             input: "dopri_nonconvergent.es".to_owned(),
             design,
             source_fingerprint: fnv1a64(NONCONVERGENT.as_bytes()),
             rows,
-        }]);
+        })]);
         assert!(report.contains("\"energy_drift_relative\":null"));
         assert!(report.contains("Dormand–Prince integrator could not complete the propagation"));
     }
@@ -896,18 +1382,18 @@ mod tests {
         let design = parse_design(VALID).expect("valid design");
         let rows = evaluate(&design).expect("evaluation succeeds");
         let cases = vec![
-            EvaluatedCase {
+            ReportCase::Evaluated(EvaluatedCase {
                 input: "case-one.es".to_owned(),
                 design: design.clone(),
                 source_fingerprint: fnv1a64(VALID.as_bytes()),
                 rows: rows.clone(),
-            },
-            EvaluatedCase {
+            }),
+            ReportCase::Evaluated(EvaluatedCase {
                 input: "cases/case-two.es".to_owned(),
                 design,
                 source_fingerprint: fnv1a64(VALID.as_bytes()),
                 rows,
-            },
+            }),
         ];
         let report = json_report(&cases);
         assert!(report.contains("eigenstate-orbit-report-v1"));

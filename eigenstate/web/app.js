@@ -28,15 +28,31 @@ function renderReport(report) {
     caseName: caseReport.design ?? report.design ?? 'case',
   })));
   const admissible = rows.filter((row) => row.admissible).length;
-  resultBadge.textContent = `${admissible}/${rows.length} ADMISSIBLE`;
-  resultBadge.className = `status-badge ${admissible === rows.length ? 'pass' : 'fail'}`;
+  const outcome = report.outcome ?? (admissible === rows.length ? 'all_admissible' : 'partial');
+  resultBadge.textContent = outcome === 'all_admissible'
+    ? `${admissible}/${rows.length} ADMISSIBLE`
+    : outcome.split('_').join(' ').toUpperCase();
+  resultBadge.className = `status-badge ${outcome === 'all_admissible' ? 'pass' : 'fail'}`;
   resultsEmpty.classList.add('hidden');
   resultsContent.classList.remove('hidden');
   candidateList.replaceChildren();
 
+  for (const issue of cases.filter((caseReport) => caseReport.diagnostic)) {
+    const card = document.createElement('article');
+    card.className = 'candidate-card rejected failed';
+    card.innerHTML = '<div class="candidate-top"><span class="candidate-name"></span><span class="candidate-status"></span></div>';
+    card.querySelector('.candidate-name').textContent = issue.input_file;
+    card.querySelector('.candidate-status').textContent = issue.outcome.split('_').join(' ').toUpperCase();
+    const diagnostic = document.createElement('p');
+    diagnostic.className = 'rejection-reasons';
+    diagnostic.textContent = issue.diagnostic;
+    card.append(diagnostic);
+    candidateList.append(card);
+  }
+
   for (const row of rows) {
     const card = document.createElement('article');
-    card.className = `candidate-card ${row.admissible ? '' : 'rejected'}`;
+    card.className = `candidate-card ${row.admissible ? '' : 'rejected'} ${row.status === 'failed' ? 'failed' : ''}`;
     const metrics = [
       ['Energy drift · rel', number(row.energy_drift_relative)],
       ['Angular momentum · rel', number(row.angular_momentum_drift_relative)],
@@ -47,7 +63,9 @@ function renderReport(report) {
     ];
     card.innerHTML = `<div class="candidate-top"><span class="candidate-name"></span><span class="candidate-status"></span></div><div class="metric-grid"></div>`;
     card.querySelector('.candidate-name').textContent = `${row.caseName} · ${row.name}`;
-    card.querySelector('.candidate-status').textContent = row.admissible ? 'MEETS CONSTRAINTS' : 'REJECTED';
+    card.querySelector('.candidate-status').textContent = row.admissible
+      ? 'MEETS CONSTRAINTS'
+      : row.status === 'failed' ? 'SOLVER FAILED' : 'REJECTED';
     const grid = card.querySelector('.metric-grid');
     for (const [label, value] of metrics) {
       const cell = document.createElement('div');
@@ -69,18 +87,20 @@ function renderReport(report) {
     candidateList.append(card);
   }
 
-  const firstCase = cases[0] ?? report;
+  const firstCase = cases.find((item) => item.input) ?? null;
   const allFingerprints = cases.map((item) => item.source_fingerprint_fnv1a64).filter(Boolean);
-  const requirements = firstCase.requirements ?? {};
+  const requirements = firstCase?.requirements ?? {};
   evidenceContent.classList.remove('empty-evidence');
   evidenceContent.innerHTML = '';
   const evidence = [
+    ['Aggregate outcome', report.outcome],
+    ['Case outcomes', cases.map((item) => `${item.design ?? item.input_file}: ${item.outcome}`).join('; ')],
     ['Case count', String(cases.length)],
     ['Source fingerprints', allFingerprints.join(', ') || '—'],
     ['Kernel revision', report.reference?.revision],
-    ['First case', `${firstCase.input?.semi_major_axis_km} km · e=${firstCase.input?.eccentricity} · ${firstCase.input?.elapsed_s} s`],
-    ['Position bound', `${requirements.position_return_error_km} km`],
-    ['Model', `${firstCase.law} / ${firstCase.body}`],
+    ['First evaluated case', firstCase ? `${firstCase.input?.semi_major_axis_km} km · e=${firstCase.input?.eccentricity} · ${firstCase.input?.elapsed_s} s` : 'No case evaluated'],
+    ['Position bound', requirements.position_return_error_km === undefined ? '—' : `${requirements.position_return_error_km} km`],
+    ['Model', firstCase ? `${firstCase.law} / ${firstCase.body}` : '—'],
     ['Cost interpretation', 'Counters only; no timing'],
   ];
   for (const [label, value] of evidence) {
