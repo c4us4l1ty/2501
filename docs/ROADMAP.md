@@ -30,9 +30,9 @@ Completion is not “the compiler can rewrite itself” or “the language can e
 
 **Gate to proceed:** keep this case as a regression baseline; do not call the language useful or complete on the strength of this one example.
 
-### M1 — Freeze the v0 language contract · **NEXT**
+### M1 — Freeze the v0 language contract · **IN PROGRESS**
 
-Before expanding the parser, define a short normative specification for:
+A first, explicitly pilot-scoped contract is now written in [`SYNTAX-v0.1.md`](SYNTAX-v0.1.md). Before treating it as stable or expanding the parser, finish conformance tests and review its rules for:
 
 - lexical rules, comments, identifiers, errors, and versioning;
 - the meaning and evaluation order of `design`, `law`, `candidate`, and `require`;
@@ -87,6 +87,14 @@ Make the design declaration reusable enough that Helicity can use it beyond a de
 - CI on the declared minimum Rust version, pinned source dependencies, formatting, linting, and regression tests.
 
 **Exit gate:** at least one nontrivial Helicity workflow is driven by `.es`, its outputs are reproducible, and an equivalent Rust-only workflow is retained as a baseline. Evidence must show a real advantage (fewer errors, easier candidate comparison, or a materially useful candidate), or the language scope must be reduced.
+
+### Helicity product track — make the world meaningfully interactive · **VISION CAPTURED; ENGINEERING NOT STARTED**
+
+The Helicity ambition is that every player-addressable element can participate in a meaningful interaction and causal chain. This is stronger than making every object clickable and does not require simulating every atom at full detail every frame. The interaction contract and proposed vertical slice are in [`HELICITY-INTEGRATION.md`](HELICITY-INTEGRATION.md).
+
+This track runs alongside Eigenstate milestones; it is not a compiler feature to invent in isolation. Start by tracing one real player action across affordance, preconditions, kernel state transition, downstream effects, feedback, and replay. Use that concrete slice to decide whether Eigenstate should express or validate any part of the design space.
+
+**Exit gate for an interaction slice:** outcomes and refusals are observable and state-consistent; consequential effects propagate and replay; distance/LOD abstractions preserve declared outcomes within stated bounds; idle systems avoid unnecessary work; tests and device measurements support responsiveness claims. “Clicked and animated” alone does not pass.
 
 ### M5 — Test the multiscale-world requirement against actual code
 

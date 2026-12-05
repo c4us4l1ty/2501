@@ -137,6 +137,22 @@ fn parse_candidate(value: &str, line: usize) -> Result<CandidateSpec, String> {
     })
 }
 
+fn is_ascii_identifier(value: &str) -> bool {
+    let mut chars = value.chars();
+    matches!(chars.next(), Some(first) if first == '_' || first.is_ascii_alphabetic())
+        && chars.all(|character| character == '_' || character.is_ascii_alphanumeric())
+}
+
+fn value_after_colon<'a>(line: &'a str, expected_key: &str) -> Option<&'a str> {
+    let (key, raw_value) = line.split_once(':')?;
+    let first = raw_value.chars().next()?;
+    if key.trim() == expected_key && (first == ' ' || first == '\t') {
+        Some(raw_value.trim())
+    } else {
+        None
+    }
+}
+
 fn parse_design(source: &str) -> Result<Design, String> {
     let mut design = Design::default();
     let mut saw_header = false;
@@ -153,23 +169,21 @@ fn parse_design(source: &str) -> Result<Design, String> {
             return Err(format!("line {line_no}: content after `end`"));
         }
         if !saw_header {
-            let Some(name) = line.strip_prefix("design ") else {
+            let mut words = line.split_whitespace();
+            if words.next() != Some("design") {
                 return Err(format!(
                     "line {line_no}: file must begin with `design <name>`"
                 ));
+            }
+            let Some(name) = words.next() else {
+                return Err(format!("line {line_no}: missing design name"));
             };
-            if name.trim().is_empty()
-                || name.split_whitespace().count() != 1
-                || !name
-                    .trim()
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || character == '_')
-            {
+            if words.next().is_some() || !is_ascii_identifier(name) {
                 return Err(format!(
                     "line {line_no}: design name must be an ASCII identifier"
                 ));
             }
-            design.name = name.trim().to_owned();
+            design.name = name.to_owned();
             saw_header = true;
             continue;
         }
@@ -177,7 +191,18 @@ fn parse_design(source: &str) -> Result<Design, String> {
             saw_end = true;
             continue;
         }
-        if let Some(rest) = line.strip_prefix("law: ") {
+        if let Some((key, raw_value)) = line.split_once(':') {
+            if ["law", "candidate", "require"].contains(&key.trim())
+                && !raw_value.starts_with(' ')
+                && !raw_value.starts_with('\t')
+            {
+                return Err(format!(
+                    "line {line_no}: expected whitespace after `{}`:",
+                    key.trim()
+                ));
+            }
+        }
+        if let Some(rest) = value_after_colon(line, "law") {
             if !design.law.is_empty() {
                 return Err(format!("line {line_no}: duplicate law declaration"));
             }
@@ -190,7 +215,7 @@ fn parse_design(source: &str) -> Result<Design, String> {
             }
             continue;
         }
-        if let Some(rest) = line.strip_prefix("candidate: ") {
+        if let Some(rest) = value_after_colon(line, "candidate") {
             let candidate = parse_candidate(rest, line_no)?;
             if design.candidates.contains(&candidate) {
                 return Err(format!("line {line_no}: duplicate candidate `{rest}`"));
@@ -198,7 +223,7 @@ fn parse_design(source: &str) -> Result<Design, String> {
             design.candidates.push(candidate);
             continue;
         }
-        if let Some(rest) = line.strip_prefix("require: ") {
+        if let Some(rest) = value_after_colon(line, "require") {
             let Some((key, raw_value)) = rest.split_once("<=") else {
                 return Err(format!("line {line_no}: requirement must use `<=`"));
             };
@@ -231,6 +256,12 @@ fn parse_design(source: &str) -> Result<Design, String> {
             ));
         };
         let key = key.trim();
+        if !raw_value.starts_with(' ') && !raw_value.starts_with('\t') {
+            return Err(format!(
+                "line {line_no}: expected whitespace after `{key}:`"
+            ));
+        }
+        let raw_value = raw_value.trim();
         if seen.iter().any(|item| item == key) {
             return Err(format!("line {line_no}: duplicate field `{key}`"));
         }
@@ -558,6 +589,41 @@ mod tests {
         assert_eq!(design.candidates.len(), 2);
         assert_eq!(design.semi_major_axis_km, Some(9800.0));
         assert_eq!(design.eccentricity, Some(0.30));
+    }
+
+    #[test]
+    fn accepts_horizontal_whitespace_consistently() {
+        let tabbed = VALID
+            .replace("design KeplerPeriod", "design\tKeplerPeriod")
+            .replace("law: two_body", "law:\ttwo_body")
+            .replace("a: 9800 km", "a:\t9800 km")
+            .replace("candidate: ", "candidate:\t")
+            .replace("require: ", "require:\t");
+        assert!(parse_design(&tabbed).is_ok());
+    }
+
+    #[test]
+    fn rejects_a_missing_separator_after_a_key() {
+        let invalid = VALID.replace("a: 9800 km", "a:9800 km");
+        assert!(parse_design(&invalid)
+            .unwrap_err()
+            .contains("whitespace after `a:`"));
+    }
+
+    #[test]
+    fn rejects_a_design_name_that_is_not_an_identifier() {
+        let invalid = VALID.replacen("design KeplerPeriod", "design 7KeplerPeriod", 1);
+        assert!(parse_design(&invalid)
+            .unwrap_err()
+            .contains("ASCII identifier"));
+    }
+
+    #[test]
+    fn rejects_content_after_the_design_terminator() {
+        let invalid = format!("{VALID}\nlaw: two_body\n");
+        assert!(parse_design(&invalid)
+            .unwrap_err()
+            .contains("content after `end`"));
     }
 
     #[test]
