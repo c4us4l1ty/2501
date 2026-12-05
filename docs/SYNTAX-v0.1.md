@@ -11,33 +11,41 @@ A design file is UTF-8 text, one declaration per line. Blank lines are ignored. 
 ### EBNF
 
 ```ebnf
-file          = { blank | comment }, header, { blank | comment | declaration }, end,
+file          = { blank | comment }, header,
+                { blank | comment | declaration }, terminator,
                 { blank | comment } ;
-header        = "design", whitespace, identifier, newline ;
-declaration   = law | input | candidate | requirement ;
-law           = "law:", whitespace, "two_body", newline ;
+header        = hspace, "design", whitespace, identifier, hspace, [comment], newline ;
+declaration   = hspace, (law | input | candidate | requirement), hspace,
+                [comment], newline ;
+terminator    = hspace, "end", hspace, [comment], newline ;
+law           = "law", hspace, ":", whitespace, "two_body" ;
 input         = axis | eccentricity | inclination | elapsed ;
-axis          = "a:", whitespace, number, whitespace, "km", newline ;
-eccentricity  = "e:", whitespace, number, newline ;
-inclination   = "i:", whitespace, number, whitespace, "rad", newline ;
-elapsed       = "elapsed:", whitespace, number, whitespace, "s", newline ;
-candidate     = "candidate:", whitespace, universal | dopri54, newline ;
+axis          = "a", hspace, ":", whitespace, number, whitespace, "km" ;
+eccentricity  = "e", hspace, ":", whitespace, number ;
+inclination   = "i", hspace, ":", whitespace, number, whitespace, "rad" ;
+elapsed       = "elapsed", hspace, ":", whitespace, number, whitespace, "s" ;
+candidate     = "candidate", hspace, ":", whitespace, (universal | dopri54) ;
 universal     = "universal_variables" ;
-dopri54       = "dormand_prince54(", "j2=", number, ",",
-                "relative_tolerance=", number, ")" ;
-requirement   = "require:", whitespace, metric, whitespace, "<=", whitespace, number, newline ;
+dopri54       = "dormand_prince54(", hspace,
+                (j2_arg, hspace, ",", hspace, tolerance_arg
+                | tolerance_arg, hspace, ",", hspace, j2_arg), hspace, ")" ;
+j2_arg        = "j2", hspace, "=", hspace, number ;
+tolerance_arg = "relative_tolerance", hspace, "=", hspace, number ;
+requirement   = "require", hspace, ":", whitespace, metric, hspace,
+                "<=", hspace, number ;
 metric        = "energy_drift_relative"
               | "angular_momentum_drift_relative"
               | "position_return_error_km" ;
 identifier    = (ASCII letter | "_"), { ASCII letter | digit | "_" } ;
-number        = a finite number accepted by Rust's `f64` parser ;
-whitespace    = one or more spaces or tabs ;
+number        = a token accepted by Rust's `f64` parser ;
+whitespace    = one or more ASCII spaces or tabs ;
+hspace        = zero or more ASCII spaces or tabs ;
 newline       = line ending or end of file ;
-blank         = whitespace, newline | newline ;
-comment       = { any character except newline }, newline ;
+blank         = hspace, newline ;
+comment       = hspace, "#", { any character except newline }, newline ;
 ```
 
-The grammar is line-oriented: each declaration must occupy one line. The parser trims surrounding whitespace around key/value pieces and candidate arguments; it does not accept semicolons, blocks, imports, expressions, strings, or multiline declarations. Unknown declarations are errors.
+The grammar is line-oriented: each declaration must occupy one line. Only ASCII spaces and tabs are horizontal separators; Unicode whitespace is not a substitute. The parser trims horizontal whitespace around keys, values, identifiers, and candidate arguments; comments begin at the first `#` on a line. It does not accept semicolons, blocks, imports, expressions, strings, or multiline declarations. Unknown declarations are errors. Domain and missing-declaration diagnostics identify the source line, using the end-of-file line for omissions.
 
 ## Static and domain rules
 

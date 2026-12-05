@@ -92,8 +92,12 @@ struct EvaluatedCase {
     rows: Vec<ResultRow>,
 }
 
+fn trim_horizontal(value: &str) -> &str {
+    value.trim_matches(|character| character == ' ' || character == '\t')
+}
+
 fn parse_number_and_unit(value: &str, expected_unit: &str, line: usize) -> Result<f64, String> {
-    let mut parts = value.split_whitespace();
+    let mut parts = value.split_ascii_whitespace();
     let number = parts
         .next()
         .ok_or_else(|| format!("line {line}: expected a number followed by `{expected_unit}`"))?;
@@ -111,8 +115,8 @@ fn parse_number_and_unit(value: &str, expected_unit: &str, line: usize) -> Resul
 }
 
 fn parse_dimensionless(value: &str, line: usize) -> Result<f64, String> {
-    let value = value.trim();
-    if value.split_whitespace().count() != 1 {
+    let value = trim_horizontal(value);
+    if value.split_ascii_whitespace().count() != 1 {
         return Err(format!(
             "line {line}: expected a dimensionless number, got `{value}`"
         ));
@@ -123,7 +127,7 @@ fn parse_dimensionless(value: &str, line: usize) -> Result<f64, String> {
 }
 
 fn parse_candidate(value: &str, line: usize) -> Result<CandidateSpec, String> {
-    let value = value.trim();
+    let value = trim_horizontal(value);
     if value == "universal_variables" {
         return Ok(CandidateSpec::UniversalVariables);
     }
@@ -143,13 +147,16 @@ fn parse_candidate(value: &str, line: usize) -> Result<CandidateSpec, String> {
             .split_once('=')
             .ok_or_else(|| format!("line {line}: expected `key=value` in candidate arguments"))?;
         let number = parse_dimensionless(raw, line)?;
-        match key.trim() {
+        match trim_horizontal(key) {
             "j2" if j2.is_none() => j2 = Some(number),
             "relative_tolerance" if relative_tolerance.is_none() => {
                 relative_tolerance = Some(number)
             }
             "j2" | "relative_tolerance" => {
-                return Err(format!("line {line}: duplicate `{}` argument", key.trim()))
+                return Err(format!(
+                    "line {line}: duplicate `{}` argument",
+                    trim_horizontal(key)
+                ))
             }
             unknown => {
                 return Err(format!(
@@ -186,8 +193,8 @@ fn is_ascii_identifier(value: &str) -> bool {
 fn value_after_colon<'a>(line: &'a str, expected_key: &str) -> Option<&'a str> {
     let (key, raw_value) = line.split_once(':')?;
     let first = raw_value.chars().next()?;
-    if key.trim() == expected_key && (first == ' ' || first == '\t') {
-        Some(raw_value.trim())
+    if trim_horizontal(key) == expected_key && (first == ' ' || first == '\t') {
+        Some(trim_horizontal(raw_value))
     } else {
         None
     }
@@ -198,10 +205,12 @@ fn parse_design(source: &str) -> Result<Design, String> {
     let mut saw_header = false;
     let mut saw_end = false;
     let mut seen = Vec::<String>::new();
+    let eof_line = source.lines().count() + 1;
 
     for (index, raw_line) in source.lines().enumerate() {
         let line_no = index + 1;
-        let line = raw_line.split('#').next().unwrap_or("").trim();
+        let line = raw_line.split('#').next().unwrap_or("");
+        let line = trim_horizontal(line);
         if line.is_empty() {
             continue;
         }
@@ -209,16 +218,24 @@ fn parse_design(source: &str) -> Result<Design, String> {
             return Err(format!("line {line_no}: content after `end`"));
         }
         if !saw_header {
-            let mut words = line.split_whitespace();
-            if words.next() != Some("design") {
+            let Some(rest) = line.strip_prefix("design") else {
                 return Err(format!(
                     "line {line_no}: file must begin with `design <name>`"
                 ));
-            }
-            let Some(name) = words.next() else {
-                return Err(format!("line {line_no}: missing design name"));
             };
-            if words.next().is_some() || !is_ascii_identifier(name) {
+            if rest.is_empty() {
+                return Err(format!("line {line_no}: missing design name"));
+            }
+            if !matches!(rest.chars().next(), Some(' ' | '\t')) {
+                return Err(format!(
+                    "line {line_no}: expected horizontal whitespace after `design`"
+                ));
+            }
+            let name = trim_horizontal(rest);
+            if name.is_empty() {
+                return Err(format!("line {line_no}: missing design name"));
+            }
+            if !is_ascii_identifier(name) {
                 return Err(format!(
                     "line {line_no}: design name must be an ASCII identifier"
                 ));
@@ -232,13 +249,13 @@ fn parse_design(source: &str) -> Result<Design, String> {
             continue;
         }
         if let Some((key, raw_value)) = line.split_once(':') {
-            if ["law", "candidate", "require"].contains(&key.trim())
+            if ["law", "candidate", "require"].contains(&trim_horizontal(key))
                 && !raw_value.starts_with(' ')
                 && !raw_value.starts_with('\t')
             {
                 return Err(format!(
                     "line {line_no}: expected whitespace after `{}`:",
-                    key.trim()
+                    trim_horizontal(key)
                 ));
             }
         }
@@ -246,7 +263,7 @@ fn parse_design(source: &str) -> Result<Design, String> {
             if !design.law.is_empty() {
                 return Err(format!("line {line_no}: duplicate law declaration"));
             }
-            design.law = rest.trim().to_owned();
+            design.law = trim_horizontal(rest).to_owned();
             if design.law != "two_body" {
                 return Err(format!(
                     "line {line_no}: v0 supports only the `two_body` law, got `{}`",
@@ -273,7 +290,7 @@ fn parse_design(source: &str) -> Result<Design, String> {
                     "line {line_no}: requirement bound must be finite and positive"
                 ));
             }
-            let slot = match key.trim() {
+            let slot = match trim_horizontal(key) {
                 "energy_drift_relative" => &mut design.limits.energy_drift_relative,
                 "angular_momentum_drift_relative" => {
                     &mut design.limits.angular_momentum_drift_relative
@@ -284,7 +301,7 @@ fn parse_design(source: &str) -> Result<Design, String> {
             if slot.replace(value).is_some() {
                 return Err(format!(
                     "line {line_no}: duplicate requirement `{}`",
-                    key.trim()
+                    trim_horizontal(key)
                 ));
             }
             continue;
@@ -295,55 +312,82 @@ fn parse_design(source: &str) -> Result<Design, String> {
                 "line {line_no}: expected a declaration or `key: value`"
             ));
         };
-        let key = key.trim();
+        let key = trim_horizontal(key);
         if !raw_value.starts_with(' ') && !raw_value.starts_with('\t') {
             return Err(format!(
                 "line {line_no}: expected whitespace after `{key}:`"
             ));
         }
-        let raw_value = raw_value.trim();
+        let raw_value = trim_horizontal(raw_value);
         if seen.iter().any(|item| item == key) {
             return Err(format!("line {line_no}: duplicate field `{key}`"));
         }
         seen.push(key.to_owned());
         match key {
             "a" => {
-                design.semi_major_axis_km =
-                    Some(parse_number_and_unit(raw_value.trim(), "km", line_no)?)
+                let value = parse_number_and_unit(raw_value, "km", line_no)?;
+                if !value.is_finite() || value <= 0.0 {
+                    return Err(format!(
+                        "line {line_no}: semi-major axis must be finite and positive"
+                    ));
+                }
+                design.semi_major_axis_km = Some(value);
             }
-            "e" => design.eccentricity = Some(parse_dimensionless(raw_value, line_no)?),
+            "e" => {
+                let value = parse_dimensionless(raw_value, line_no)?;
+                if !value.is_finite() || !(0.0..1.0).contains(&value) {
+                    return Err(format!(
+                        "line {line_no}: the initial v0 orbit must be elliptic: 0 <= e < 1"
+                    ));
+                }
+                design.eccentricity = Some(value);
+            }
             "i" => {
-                design.inclination_rad =
-                    Some(parse_number_and_unit(raw_value.trim(), "rad", line_no)?)
+                let value = parse_number_and_unit(raw_value, "rad", line_no)?;
+                if !value.is_finite() || !(0.0..=core::f64::consts::PI).contains(&value) {
+                    return Err(format!(
+                        "line {line_no}: inclination must be finite and in [0, pi] radians"
+                    ));
+                }
+                design.inclination_rad = Some(value);
             }
             "elapsed" => {
-                design.elapsed_s = Some(parse_number_and_unit(raw_value.trim(), "s", line_no)?)
+                let value = parse_number_and_unit(raw_value, "s", line_no)?;
+                if !value.is_finite() || value <= 0.0 {
+                    return Err(format!(
+                        "line {line_no}: elapsed time must be finite and positive"
+                    ));
+                }
+                design.elapsed_s = Some(value);
             }
             _ => return Err(format!("line {line_no}: unknown field `{key}`")),
         }
     }
 
-    if !saw_header || !saw_end {
-        return Err("design must have a `design <name>` header and a final `end`".to_owned());
+    if !saw_header {
+        return Err(format!(
+            "line {eof_line}: file must begin with `design <name>`"
+        ));
+    }
+    if !saw_end {
+        return Err(format!("line {eof_line}: design must end with `end`"));
     }
     if design.law != "two_body" {
-        return Err("design is missing `law: two_body`".to_owned());
+        return Err(format!(
+            "line {eof_line}: design is missing `law: two_body`"
+        ));
     }
-    let a = design.semi_major_axis_km.ok_or("design is missing `a`")?;
-    let e = design.eccentricity.ok_or("design is missing `e`")?;
-    let i = design.inclination_rad.ok_or("design is missing `i`")?;
-    let elapsed = design.elapsed_s.ok_or("design is missing `elapsed`")?;
-    if !a.is_finite() || a <= 0.0 {
-        return Err("semi-major axis must be finite and positive".to_owned());
+    if design.semi_major_axis_km.is_none() {
+        return Err(format!("line {eof_line}: design is missing `a`"));
     }
-    if !e.is_finite() || !(0.0..1.0).contains(&e) {
-        return Err("the initial v0 orbit must be elliptic: 0 <= e < 1".to_owned());
+    if design.eccentricity.is_none() {
+        return Err(format!("line {eof_line}: design is missing `e`"));
     }
-    if !i.is_finite() || !(0.0..=core::f64::consts::PI).contains(&i) {
-        return Err("inclination must be finite and in [0, pi] radians".to_owned());
+    if design.inclination_rad.is_none() {
+        return Err(format!("line {eof_line}: design is missing `i`"));
     }
-    if !elapsed.is_finite() || elapsed <= 0.0 {
-        return Err("elapsed time must be finite and positive".to_owned());
+    if design.elapsed_s.is_none() {
+        return Err(format!("line {eof_line}: design is missing `elapsed`"));
     }
     let universal_count = design
         .candidates
@@ -356,16 +400,17 @@ fn parse_design(source: &str) -> Result<Design, String> {
         .filter(|candidate| matches!(candidate, CandidateSpec::DormandPrince54 { .. }))
         .count();
     if universal_count != 1 || dopri_count != 1 || design.candidates.len() != 2 {
-        return Err(
-            "the v0 solver comparison requires exactly one `universal_variables` and one `dormand_prince54` candidate"
-                .to_owned(),
-        );
+        return Err(format!(
+            "line {eof_line}: the v0 solver comparison requires exactly one `universal_variables` and one `dormand_prince54` candidate"
+        ));
     }
     if design.limits.energy_drift_relative.is_none()
         || design.limits.angular_momentum_drift_relative.is_none()
         || design.limits.position_return_error_km.is_none()
     {
-        return Err("design must declare all three v0 requirements".to_owned());
+        return Err(format!(
+            "line {eof_line}: design must declare all three v0 requirements"
+        ));
     }
     Ok(design)
 }
@@ -783,6 +828,43 @@ mod tests {
     }
 
     #[test]
+    fn accepts_indentation_trailing_whitespace_and_inline_comments() {
+        let annotated = VALID
+            .lines()
+            .map(|line| format!("  {line}  # comment"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(parse_design(&annotated).is_ok());
+    }
+
+    #[test]
+    fn accepts_candidate_arguments_in_either_order() {
+        let reordered = VALID.replace(
+            "j2=0.0,relative_tolerance=1e-12",
+            "relative_tolerance=1e-12,j2=0.0",
+        );
+        assert!(parse_design(&reordered).is_ok());
+    }
+
+    #[test]
+    fn accepts_inclusive_domain_boundaries() {
+        let boundary = VALID
+            .replace("e: 0.30", "e: 0.0")
+            .replace("i: 0.55 rad", "i: 3.141592653589793 rad");
+        let design = parse_design(&boundary).expect("e=0 and i=pi are valid boundaries");
+        assert_eq!(design.eccentricity, Some(0.0));
+        assert_eq!(design.inclination_rad, Some(core::f64::consts::PI));
+    }
+
+    #[test]
+    fn rejects_non_ascii_whitespace_in_the_header() {
+        let invalid = VALID.replacen("design KeplerPeriod", "design\u{00a0}KeplerPeriod", 1);
+        assert!(parse_design(&invalid)
+            .unwrap_err()
+            .contains("horizontal whitespace after `design`"));
+    }
+
+    #[test]
     fn rejects_a_missing_separator_after_a_key() {
         let invalid = VALID.replace("a: 9800 km", "a:9800 km");
         assert!(parse_design(&invalid)
@@ -804,6 +886,112 @@ mod tests {
         assert!(parse_design(&invalid)
             .unwrap_err()
             .contains("content after `end`"));
+    }
+
+    #[test]
+    fn reports_unknown_fields_and_malformed_declarations() {
+        let cases = [
+            (
+                VALID.replace(
+                    "elapsed: 9654.951444789 s",
+                    "mystery: 1\nelapsed: 9654.951444789 s",
+                ),
+                "unknown field `mystery`",
+            ),
+            (
+                VALID.replace(
+                    "energy_drift_relative <= 1e-9",
+                    "energy_drift_relative < 1e-9",
+                ),
+                "requirement must use `<=`",
+            ),
+            (
+                VALID.replace(
+                    "j2=0.0,relative_tolerance",
+                    "j2=0.0,j2=0.0,relative_tolerance",
+                ),
+                "duplicate `j2` argument",
+            ),
+        ];
+        for (invalid, diagnostic) in cases {
+            let error = parse_design(&invalid).expect_err("malformed declaration must fail");
+            assert!(error.starts_with("line "), "{error}");
+            assert!(error.contains(diagnostic), "{error}");
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_fields_laws_requirements_and_candidates() {
+        let cases = [
+            (
+                VALID.replace("a: 9800 km", "a: 9800 km\na: 9700 km"),
+                "duplicate field `a`",
+            ),
+            (
+                VALID.replace("law: two_body", "law: two_body\nlaw: two_body"),
+                "duplicate law declaration",
+            ),
+            (
+                VALID.replace(
+                    "require: energy_drift_relative <= 1e-9",
+                    "require: energy_drift_relative <= 1e-9\nrequire: energy_drift_relative <= 1e-8",
+                ),
+                "duplicate requirement `energy_drift_relative`",
+            ),
+            (
+                VALID.replace(
+                    "candidate: universal_variables",
+                    "candidate: universal_variables\ncandidate: universal_variables",
+                ),
+                "duplicate candidate",
+            ),
+        ];
+        for (invalid, diagnostic) in cases {
+            let error = parse_design(&invalid).expect_err("duplicate declaration must fail");
+            assert!(error.starts_with("line "), "{error}");
+            assert!(error.contains(diagnostic), "{error}");
+        }
+    }
+
+    #[test]
+    fn rejects_out_of_domain_values_with_source_lines() {
+        let cases = [
+            (
+                "a: 9800 km",
+                "a: 0 km",
+                "semi-major axis must be finite and positive",
+            ),
+            ("e: 0.30", "e: 1.0", "0 <= e < 1"),
+            ("i: 0.55 rad", "i: 3.2 rad", "inclination must be finite"),
+            (
+                "elapsed: 9654.951444789 s",
+                "elapsed: -1 s",
+                "elapsed time must be finite and positive",
+            ),
+        ];
+        for (original, replacement, diagnostic) in cases {
+            let invalid = VALID.replace(original, replacement);
+            let error = parse_design(&invalid).expect_err("out-of-domain input must be rejected");
+            assert!(error.starts_with("line "), "{error}");
+            assert!(error.contains(diagnostic), "{error}");
+        }
+    }
+
+    #[test]
+    fn reports_missing_declarations_at_end_of_file() {
+        let missing_field = VALID.replace("elapsed: 9654.951444789 s\n", "");
+        let field_error = parse_design(&missing_field).expect_err("elapsed is required");
+        assert!(field_error.starts_with("line "), "{field_error}");
+        assert!(field_error.contains("missing `elapsed`"), "{field_error}");
+
+        let missing_requirement = VALID.replace("require: position_return_error_km <= 1e-3\n", "");
+        let requirement_error =
+            parse_design(&missing_requirement).expect_err("all v0 requirements are required");
+        assert!(
+            requirement_error.starts_with("line "),
+            "{requirement_error}"
+        );
+        assert!(requirement_error.contains("all three v0 requirements"));
     }
 
     #[test]

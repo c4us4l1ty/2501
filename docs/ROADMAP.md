@@ -22,17 +22,17 @@ Completion is not “the compiler can rewrite itself” or “the language can e
 
 ### M0 — Prove the design-space thesis with a real kernel · **DONE, narrow pilot**
 
-**Built:** `eigenstate/` parses one line-oriented `.es` declaration, pins Helicity at a fixed Git revision, and runs two existing Earth two-body solvers: universal-variable propagation and Dormand–Prince with `J2 = 0`.
+**Built:** `eigenstate/` parses line-oriented `.es` declarations (multiple files per CLI invocation), pins Helicity at a fixed Git revision, and runs two existing Earth two-body solvers: universal-variable propagation and Dormand–Prince with `J2 = 0`.
 
-**Current evidence:** twelve Rust tests pass locally; two period-return fixtures, parser rejection cases, aggregate serialization, an over-strict constraint, and a real integrator no-progress failure with peer-result retention are covered. A two-file CLI run yields two cases and four admissible candidate rows. A stricter second case demonstrated a retained passing candidate beside a rejected candidate with a recorded reason. A JSON report records source identity, the pinned kernel revision, inputs, limits, and method-specific counters. There is no wall-clock claim and no ranking of unlike counters.
+**Current evidence:** twenty Rust tests pass locally; parser whitespace/comments, candidate-argument order, duplicate declarations, domain rejection with source lines, missing declarations at EOF, two period-return cases, aggregate serialization, and a real integrator no-progress failure with peer-result retention are covered. A two-file CLI run yields two cases and four admissible candidate rows. A stricter second case demonstrated a retained passing candidate beside a rejected candidate with a recorded reason. A JSON report records source identity, the pinned kernel revision, inputs, limits, and method-specific counters. There is no wall-clock claim and no ranking of unlike counters.
 
 **Still open:** the pilot is not a general compiler, its syntax is provisional, and its value over Rust-only tests has not yet been demonstrated. Rust 1.88 was used locally; the declared Rust 1.83 minimum passes the Eigenstate CI workflow on the current branch.
 
 **Gate to proceed:** keep this case as a regression baseline; do not call the language useful or complete on the strength of this one example.
 
-### M1 — Freeze the v0 language contract · **IN PROGRESS**
+### M1 — Freeze the v0 language contract · **CONFORMANCE EXPANDED; REVIEW IN PROGRESS**
 
-A first, explicitly pilot-scoped contract is now written in [`SYNTAX-v0.1.md`](SYNTAX-v0.1.md). Before treating it as stable or expanding the parser, finish conformance tests and review its rules for:
+A first, explicitly pilot-scoped contract is written in [`SYNTAX-v0.1.md`](SYNTAX-v0.1.md). This increment aligned the grammar with parser behavior for ASCII horizontal whitespace, inline comments, and either candidate-argument order; domain and missing-declaration diagnostics now include source/EOF lines. Twenty tests cover key acceptance/rejection cases. Before treating the contract as stable or expanding the parser, continue conformance review for:
 
 - lexical rules, comments, identifiers, errors, and versioning;
 - the meaning and evaluation order of `design`, `law`, `candidate`, and `require`;

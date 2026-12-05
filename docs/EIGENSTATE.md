@@ -105,7 +105,7 @@ The CLI can now form a finite matrix from multiple independent `.es` files. Cand
 
 The first executable slice now exercises several criteria, but it does **not** yet establish Eigenstate's incremental value:
 
-- **Constraint enforcement — demonstrated narrowly:** twelve Rust tests pass, including parser rejection cases, aggregate-case serialization, a non-convergent integrator fixture, and a syntactically valid design whose return-error bound rejects candidates with reasons. These are parser/evaluator checks, not general proofs.
+- **Constraint enforcement — demonstrated narrowly:** twenty Rust tests pass, including parser conformance cases, aggregate-case serialization, a non-convergent integrator fixture, and a syntactically valid design whose return-error bound rejects candidates with reasons. These are parser/evaluator checks, not general proofs.
 - **Candidate execution — demonstrated on two cases:** both pinned Helicity solvers run against a reference-eccentricity case and a lower-eccentricity case.
 - **Evidence — emitted:** the versioned JSON `cases` array records source fingerprints, pinned Helicity revision, inputs, constraints, adapter paths, candidate parameters, status/rejection reasons, residuals, and native work counters. A producer object records the evaluator version, `rustc --version`, and compile target.
 - **Reproducibility — partial:** the source revision and input declarations are pinned and repeated local runs are stable. The Rust 1.83 GitHub Actions job passes on the current branch; cross-platform replay remains untested.
