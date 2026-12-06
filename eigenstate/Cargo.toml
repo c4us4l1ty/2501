@@ -1,5 +1,6 @@
 [package]
 name = "eigenstate-orbit-lab"
+default-run = "eigenstate-orbit-lab"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.83"
@@ -8,5 +9,9 @@ description = "First Eigenstate design-space evaluator, grounded in Helicity's o
 
 [dependencies]
 helicity-astro = { git = "https://github.com/c4us4l1ty/odderon.git", rev = "632b182a0567fad219fbf9fc7b7b11abfe6243ae" }
+
+[[bin]]
+name = "rust-only-baseline"
+path = "src/bin/rust_only_baseline.rs"
 
 [workspace]

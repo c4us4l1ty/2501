@@ -20,6 +20,18 @@ The first Cargo run fetches Helicity at the exact revision pinned in `Cargo.toml
 
 The runner checks finite/converged output, relative energy and angular-momentum drift, and return-to-period position error. It records each adapter path and candidate parameters, plus the evaluator package version, Rust compiler version, compile target, source fingerprint, and pinned kernel revision. Work counters remain method-specific; a Newton iteration is not treated as equivalent to an integration step, and no wall-clock performance claim is made. The JSON report is generated as `eigenstate-report.json` in this directory and is git-ignored.
 
+## Rust-only control
+
+`cargo run --locked --bin rust-only-baseline` runs the same reference case, solvers, limits, and correctness checks using direct Rust constants and Helicity calls, without reading `.es` or invoking the Eigenstate parser/evaluator. It writes a machine-readable report to stdout. To reproduce the checked parity comparison:
+
+```sh
+cargo run --locked -- examples/kepler_period.es
+cargo run --quiet --locked --bin rust-only-baseline > rust-only-baseline-report.json
+python3 tests/compare_rust_baseline.py
+```
+
+The comparison checks case inputs, constraints, candidate outcomes, correctness metrics, and matching method-specific counters. This establishes parity for one narrow case only; it does not establish lower effort, better selection, or a performance advantage.
+
 ## Browser lab
 
 With Rust/Cargo available on `PATH`, start the interactive evaluator on port 8080:
