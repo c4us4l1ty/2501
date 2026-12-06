@@ -18,6 +18,12 @@ Completion is not “the compiler can rewrite itself” or “the language can e
 - **Initial target:** deterministic Rust-hosted evaluation using existing kernels. Native/WASM and graphics targets are later gates, not assumptions.
 - **Explicitly not a v1 requirement:** a self-hosting compiler, a new operating system, direct-to-silicon code generation, arbitrary recursive self-modification, network replication, unlimited memory, or claims about consciousness.
 
+## Application feedback and scope guard
+
+Helicity maintainers identified a useful future application: treat one entity's multiple scale/frame representations (for example, element set, integrated state, and catalogue row) as a bounded design space; make frame-boundary invariants and round-trip error explicit; emit ship-consumable evidence tied to a target profile and measurement; and compare measured objectives with a per-profile Pareto front. This is a candidate validation workload for Eigenstate, not a change to Project 2501's north star or a commitment to new syntax.
+
+The order remains evidence-led: first establish whether Eigenstate adds value over direct Rust for the current pilot; then ground any frame-ladder experiment in transformations and workloads that actually exist in Helicity. Reports should explain the selected representation and its evidence without claiming general validity. Pareto analysis is appropriate only when objectives are measured and comparable within a named profile. No entity/affordance/event-bus DSL or GPU code generation is planned. Eigenstate remains a bounded design-space and evidence tool that may support the broader 2501 research direction; it does not itself deliver an autonomous, continually learning, self-modeling system.
+
 ## Milestones and exit gates
 
 ### M0 — Prove the design-space thesis with a real kernel · **DONE, narrow pilot**
@@ -38,7 +44,9 @@ The pilot-scoped contract is in [`SYNTAX-v0.1.md`](SYNTAX-v0.1.md). Its grammar 
 
 ### M2 — Make the evaluator a real finite design-space engine · **CLI OUTCOME MODEL IN PROGRESS**
 
-The CLI accepts multiple independent `.es` files as a finite case matrix. Candidate statuses distinguish `admissible`, constraint `rejected`, and execution `failed`; case/report outcomes cover all-admissible, partial, no-admissible, and execution-failed runs. CLI integration coverage checks passing, partial, no-admissible, actual solver-failure, and malformed-input invocations. Malformed, refused, unsupported, and unreadable inputs are serialized as typed case records (with source fingerprint when readable); one bad file no longer erases valid sibling evidence. Repeated identical input is asserted byte-stable. The declaration still fixes two adapters and objectives remain out of scope; Rust 1.83 CI must pass the expanded typed-outcome tests before M2 is closed, while cross-platform behavior remains untested.
+The CLI accepts multiple independent `.es` files as a finite case matrix. Candidate statuses distinguish `admissible`, constraint `rejected`, and execution `failed`; case/report outcomes cover all-admissible, partial, no-admissible, and execution-failed runs. CLI integration coverage checks passing, partial, no-admissible, actual solver-failure, malformed, refused, unsupported, and unreadable inputs. Bad inputs are typed case records (with source fingerprints when readable) and do not erase sibling evidence. Repeated identical input is asserted byte-stable.
+
+A direct Rust-only executable now evaluates the same Kepler case using hard-coded Rust inputs, the same two Helicity adapters, limits, and measurements—without `.es` parsing or the Eigenstate evaluator. CI compares its machine-readable report with the Eigenstate report for input/limit parity, candidate outcomes, correctness metrics, and method-specific counters. This is an initial protocol control, not evidence of incremental value: it covers one case and makes no effort or performance comparison. The 2501/Helicity frame ladder, target profiles, and multi-objective Pareto analysis remain future hypotheses; do not add syntax for them until grounded in real workloads and comparable measurements. Rust 1.83 CI passes; cross-platform behavior remains untested.
 
 **Deliverables:**
 
@@ -57,7 +65,7 @@ Broaden the current two-body comparison using cases already motivated by Helicit
 **Deliverables:**
 
 - test cases with independently justified expected values or invariants;
-- an ordinary Rust-only baseline implementing the same evaluation protocol;
+- an ordinary Rust-only baseline implementing the same evaluation protocol (a one-case parity control now exists; extend it alongside selected cases);
 - method-specific operation counters, plus any common counters that can be justified;
 - real timing only on named hardware/runtime profiles, with build, workload, sampling method, and uncertainty recorded;
 - a written result explaining whether Eigenstate reduced mistakes or evaluation effort, found a useful candidate, or failed to add value.
@@ -138,4 +146,4 @@ The larger post-human vision remains a research horizon. It does not block a use
 
 ## Working order
 
-**Now:** M0 and the pilot-scoped M1 contract are complete. M2 now records all-pass, partial, no-admissible, solver-failure, malformed, refused, unsupported, and unreadable-input outcomes; CLI tests verify mixed-file retention and byte-stable repeated reports. Run the expanded outcome tests on Rust 1.83 CI before closing M2. Do not broaden the orbital case matrix (M3) or start integration work (M4) until that reproducibility gate passes. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work; M8 follows real use, not branding-first registration.
+**Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work; the broader Project 2501 AI direction stays the north star, not an achieved capability.
