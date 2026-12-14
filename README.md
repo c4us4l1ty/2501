@@ -35,9 +35,9 @@ node web/serve.mjs
 The runner pins the Helicity source revision in `Cargo.toml`/`Cargo.lock` so the experiment is reproducible.
 
 Comments...
-**Cyberbrains:** Direct interfaces between biological cognition and computational systems.
-**Cyberization:** Artificial organs, prosthetics, sensory augmentation, and eventually extensive brain-machine integration.
-**The Net:** A deeply interconnected information environment.
-**Artificial consciousness:** The possibility of genuinely autonomous non-biological minds.
-**Ghost hacking:** The terrifying implications of manipulating memory, perception, and identity.
-**The Puppet Master:** An emergent information-based life form with its own evolutionary trajectory.
+- **Cyberbrains:** Direct interfaces between biological cognition and computational systems.
+- **Cyberization:** Artificial organs, prosthetics, sensory augmentation, and eventually extensive brain-machine integration.
+- **The Net:** A deeply interconnected information environment.
+- **Artificial consciousness:** The possibility of genuinely autonomous non-biological minds.
+- **Ghost hacking:** The terrifying implications of manipulating memory, perception, and identity.
+- **The Puppet Master:** An emergent information-based life form with its own evolutionary trajectory.
