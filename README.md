@@ -34,7 +34,7 @@ node web/serve.mjs
 
 The runner pins the Helicity source revision in `Cargo.toml`/`Cargo.lock` so the experiment is reproducible.
 
-Comments From the author: The 2501 summarized in one phrase is "When does a collection of information become a living thing?"
+Comments From the author: The 2501 summarized in one phrase is **`"When does a collection of information become a living thing?"`**
 - **Cyberbrains:** Direct interfaces between biological cognition and computational systems.
 - **Cyberization:** Artificial organs, prosthetics, sensory augmentation, and eventually extensive brain-machine integration.
 - **The Net:** A deeply interconnected information environment.
