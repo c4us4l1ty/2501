@@ -21,7 +21,7 @@ Only Rust code can admit a fact, a law, or a definition. The `.es` library propo
 ## 2. What the gate does not check
 
 - **The truth of givens and observations.** A `given` or an `observe` is accepted as stated, subject only to dimensions and consistency with earlier statements. If a user states the wrong mass, the system believes it.
-- **That a fitted law is the law of nature.** A law is admitted when the observations that measure its variables agree with it within 1%. Few observations, or observations that all share one error, can admit a wrong law. The constant comes from the first observation that measures all the variables, so a noisy first observation can also hide a true law. See [`2501-SUBSTRATE.md`](2501-SUBSTRATE.md) §7.
+- **That a fitted law is the law of nature.** A law is admitted when the observations that measure its variables agree with it within 1%. Few observations, or observations that all share one error, can admit a wrong law. The constant is the mean of the constants the observations imply, so noise within the tolerance is averaged. A true law whose observations spread beyond 1% is still refused. See [`2501-SUBSTRATE.md`](2501-SUBSTRATE.md) §7.
 - **Completeness.** Closed-world reasoning is off. Silence is not a refutation, and a missing rule is not a proof that something is false.
 - **Log integrity against a person with file access.** The chain catches an edit or a deletion in the middle of the log. It does not catch a deleted last line, or a rewrite of the whole log with recomputed digests. The chain is unkeyed, so it is not a signature. Only a log head recorded outside the store, and checked with `--expect-head`, catches those cases.
 
@@ -31,7 +31,7 @@ These are things the guarantees depend on. None is proved. Each has a test that 
 
 | Assumption | Where it lives | Why it matters | How it is tested |
 | --- | --- | --- | --- |
-| `TOLERANCE` is 1% relative | `fit.rs` | It decides what counts as agreement | Physics cases at 50% and 100% disagreement are refused; an agreeing set is admitted |
+| `TOLERANCE` is 1% relative | `fit.rs` | It decides what counts as agreement | A 100% disagreement (`claim_wrong_kinetic`) is refused; a 50% disagreement (`fit_kinetic_falsify`) retires an admitted law, it does not refuse a claim; an agreeing set is admitted; `kinetic_law_noisy` admits noise of 0.8% |
 | The search space is integer exponents from -2 to 2 | `lib/fit.es` | A law outside this range is never proposed, so it can never be found | Stated limit; `no_power_law` shows the honest answer when no law is in the space |
 | Unit arithmetic and the unit table | `units.rs` | An error here would admit a dimensionally wrong law | Unit parsing and dimension tests in `units.rs`; physics unit cases |
 | The expression evaluator | `expr.rs`, `engine.rs` | It computes every definition | Unit tests; physics suite |
@@ -55,4 +55,5 @@ The kernel is the part of the system that is written in Rust. It holds the langu
 
 - Replay now re-checks each `derived` record with the same `verify_derivation` used at admission. Before this, a hand-edited `derived` line loaded without a proof check. This is covered by `a_hand_edited_record_breaks_the_chain_on_restart`, `a_forged_derivation_with_a_valid_digest_fails_its_proof`.
 - The proof check moved from a method of the evaluator into a free function, so admission and replay share one implementation.
-- The log is chained (format v1). Every run prints its log head, and `--expect-head` checks it before any statement runs. v0 logs are refused. Tests: `an_edited_record_is_refused_with_its_line`, `a_removed_record_is_refused`, `an_expected_head_detects_a_rewritten_log`, and the CLI tests of the same names. `a_v0_log_is_refused_with_a_clear_message` covers the old format.
+- The log is chained (format v1). Every run prints its log head, and `--expect-head` checks it before any statement runs. v0 logs are refused. Tests: `an_edited_record_is_refused_with_its_line` and `a_removed_record_is_refused` (unit, `store.rs`); `an_expected_head_detects_a_rewritten_log` (CLI). `a_v0_log_is_refused_with_a_clear_message` covers the old format.
+- The fit's constant is the mean of the constants the observations imply, not the first observation's. Measured on `fit_kinetic_noisy.es` (noise up to 0.8%): before, the true law was refused at 1.61% on one observation; after, it is admitted with largest disagreement 0.81%. The output of `fit` changed for admitted laws: the evidence line now ends with `largest disagreement X%`. Test: `kinetic_law_noisy`, checked by mutation.

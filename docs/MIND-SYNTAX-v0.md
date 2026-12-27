@@ -61,7 +61,9 @@ The exponents are integers from -2 to 2. A law's identity is its target, inputs,
 
 **Observations are data.** An observation that is well formed is always admitted. It may contradict a law. A new observation that falsifies a usable law marks that law `contradicted`, and the marking is recorded. A contradicted law stays on record, is not usable, and cannot be admitted again. An observation id is never revised: a repeat with the same values is `unchanged`, and a different one is refused.
 
-**Fitting.** `lib/fit.es` tries each exponent vector in a fixed order. For each, it takes the constant from the first observation that measures all the variables, and offers the claim to the gate. A refused candidate is recorded, which is the negative knowledge. Those refusals do not make the run exit 1, because a search is expected to reject most of its candidates. A `claim` refusal does exit 1.
+**Fitting.** `lib/fit.es` tries each exponent vector in a fixed order. For each, it computes the constant that each observation implies, that is the target value divided by the monomial of the inputs, and takes their mean. It offers that claim to the gate. The gate checks every observation that measures all the variables against the mean, within the tolerance. So one observation that disagrees beyond 1% still refutes the law, whichever observation it is. Averaging means measurement noise within the tolerance does not decide the constant. A refused candidate is recorded, which is the negative knowledge. Those refusals do not make the run exit 1, because a search is expected to reject most of its candidates. A `claim` refusal does exit 1.
+
+An admitted law reports the largest disagreement among its observations, for example `largest disagreement 0.81%`. The mean is stored in full precision. A `claim` must give the stored constant bit for bit, so a user's rounded constant can be refused as a different one; the refusal names the stored value.
 
 ### Relations and inference
 
