@@ -471,3 +471,28 @@ fn bad_observations_are_refused_and_never_revised() {
     assert!(!out.contains("admitted: observe z"), "{out}");
     assert!(!out.contains("admitted: observe d"), "{out}");
 }
+
+#[test]
+fn derive_runs_past_the_size_where_the_unindexed_solver_stopped() {
+    // The unindexed solver reached its step limit at about 250 facts. This
+    // program has 300, and its chain must still close.
+    let store = fresh_store("scale");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut source = format!(
+        "mind scale\nuse \"{}\"\n",
+        root.join("lib/reason.es").display()
+    );
+    for i in 1..=300 {
+        source.push_str(&format!("fact is_a(x{i}, c{})\n", i % 7));
+    }
+    source.push_str("fact is_a(c0, c1)\nfact is_a(c1, c2)\nderive 5\nend\n");
+    let output = run_temp(&store, "scale", &source);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert!(!out.contains("computation limit"), "{out}");
+    assert!(
+        out.contains("derived: is_a(c0,c2) by rule isa_transitive"),
+        "{out}"
+    );
+    assert!(out.contains("derive: saturated"), "{out}");
+}

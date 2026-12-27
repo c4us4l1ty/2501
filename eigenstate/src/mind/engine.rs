@@ -19,7 +19,7 @@ use super::store::Store;
 use super::units::format_number;
 
 /// The names that library code may call without defining them.
-pub const BUILTINS: [&str; 14] = [
+pub const BUILTINS: [&str; 15] = [
     "facts",
     "rules",
     "match",
@@ -34,6 +34,7 @@ pub const BUILTINS: [&str; 14] = [
     "pow",
     "observations",
     "admit_law",
+    "facts_for",
 ];
 
 /// Ceiling on evaluation steps for one call from a statement. A runaway
@@ -355,6 +356,7 @@ impl<'a> Machine<'a> {
                     .collect::<Result<Vec<i32>, String>>()?;
                 self.admit_law(target, &inputs, &exponents, constant)
             }
+            ("facts_for", [goal, subst]) => facts_for(self.knowledge, goal, subst),
             ("apply", [term, subst]) => apply_term(term, subst),
             ("match", [pattern, term, subst]) => match_term(pattern, term, subst),
             ("admit", [term, Value::Sym(rule), Value::List(premises)]) => {
@@ -753,6 +755,30 @@ fn apply_term(term: &Value, subst: &Value) -> Result<Value, String> {
     Ok(Value::List(out))
 }
 
+/// The admitted facts that could match `goal` under `subst`, in key order. Each
+/// variable already bound in `subst` is a constraint, and so is each constant.
+fn facts_for(knowledge: &Knowledge, goal: &Value, subst: &Value) -> Result<Value, String> {
+    let (pred, args) = term_parts(goal)?;
+    let bindings = subst_map(subst)?;
+    let mut constraints = Vec::new();
+    for (position, arg) in args.iter().enumerate() {
+        if is_variable_name(arg) {
+            if let Some(bound) = bindings.get(arg) {
+                constraints.push((position, bound.clone()));
+            }
+        } else {
+            constraints.push((position, arg.clone()));
+        }
+    }
+    Ok(Value::List(
+        knowledge
+            .facts_matching(&pred, &constraints)
+            .into_iter()
+            .map(fact_term)
+            .collect(),
+    ))
+}
+
 fn fact_term(fact: &Fact) -> Value {
     let mut out = vec![sym(&fact.pred)];
     out.extend(fact.args.iter().map(|arg| sym(arg)));
@@ -975,5 +1001,84 @@ mod tests {
         assert_eq!(rebuilt, term);
         let clash = match_term(&pattern, &triple("is_a", "copper", "glass"), &empty).expect("runs");
         assert_eq!(clash, Value::None);
+    }
+
+    /// The index must propose exactly the facts a full scan would match. This is
+    /// the property the solver relies on: an indexed search finds the same
+    /// answers as the scan it replaced.
+    #[test]
+    fn facts_for_proposes_exactly_the_facts_a_full_scan_matches() {
+        let mut knowledge = Knowledge::default();
+        // A small deterministic generator, so the test is reproducible.
+        let mut seed: u64 = 0x2501_0000_0000_0001;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let constants = ["a", "b", "c", "d"];
+        for _ in 0..400 {
+            let pred = if next() % 2 == 0 { "p" } else { "q" };
+            let arity = 1 + (next() % 3) as usize;
+            let args: Vec<String> = (0..arity)
+                .map(|_| constants[(next() % 4) as usize].to_owned())
+                .collect();
+            let key = logic::key(pred, &args);
+            knowledge.insert_fact(Fact {
+                key,
+                pred: pred.to_owned(),
+                args,
+                origin: Origin::Given {
+                    provenance: "test".to_owned(),
+                },
+            });
+        }
+        let variables = ["X", "Y", "Z"];
+        let mut total_matches = 0;
+        for _ in 0..500 {
+            let pred = if next() % 2 == 0 { "p" } else { "q" };
+            let arity = 1 + (next() % 3) as usize;
+            let mut goal = vec![sym(pred)];
+            for _ in 0..arity {
+                let pick = next() % 7;
+                goal.push(if pick < 3 {
+                    sym(variables[pick as usize])
+                } else {
+                    sym(constants[(pick as usize) % 4])
+                });
+            }
+            // Bind some of the variables, as a solver would part way through a body.
+            let mut pairs = Vec::new();
+            for variable in variables {
+                if next() % 2 == 0 {
+                    let value = constants[(next() % 4) as usize];
+                    pairs.push(Value::List(vec![sym(variable), sym(value)]));
+                }
+            }
+            let subst = Value::List(pairs);
+            let goal = Value::List(goal);
+
+            let indexed = match facts_for(&knowledge, &goal, &subst).expect("proposes") {
+                Value::List(items) => items,
+                other => panic!("facts_for returned {other:?}"),
+            };
+            let matches =
+                |term: &Value| match_term(&goal, term, &subst).expect("matches") != Value::None;
+            let proposed: Vec<Value> = indexed
+                .iter()
+                .filter(|term| matches(term))
+                .cloned()
+                .collect();
+            let scanned: Vec<Value> = knowledge
+                .facts_iter()
+                .map(fact_term)
+                .filter(&matches)
+                .collect();
+            assert_eq!(proposed, scanned, "goal {goal:?} under {subst:?}");
+            total_matches += scanned.len();
+        }
+        // Guards against passing vacuously: the goals must really match facts.
+        assert!(total_matches > 500, "only {total_matches} matches");
     }
 }

@@ -1,8 +1,10 @@
 # lib/reason.es: the inference engine and generic rules for the mind substrate.
 #
-# Everything in this file is .es. The kernel supplies facts(), rules(), match(),
-# apply(), and admit(), and it checks every proof that admit() receives. The
-# search for answers and the forward-chaining rounds are below.
+# Everything in this file is .es. The kernel supplies facts_for(), rules(),
+# match(), apply(), and admit(), and it checks every proof that admit() receives.
+# facts_for() is an index: it proposes only facts that can match, and match()
+# still decides each one. The search for answers and the forward-chaining rounds
+# are below.
 mind reason
 
 # Generic rules. Each head variable appears in its body (checked at admission).
@@ -19,7 +21,7 @@ def solve(goals, subst, premises)
   let goal = item(goals, 0)
   let remaining = tail(goals)
   let out = []
-  for fact in facts()
+  for fact in facts_for(goal, subst)
     let extended = match(goal, fact, subst)
     if extended != none
       set out = concat(out, solve(remaining, extended, append(premises, fact)))

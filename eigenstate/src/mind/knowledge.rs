@@ -5,7 +5,7 @@
 //! This module holds state and answers questions about it. It does not search
 //! or derive. Inference is in `lib/reason.es`, and admission is in engine.rs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::expr::{self, Expr};
@@ -77,6 +77,10 @@ pub struct Knowledge {
     beliefs: BTreeMap<String, Belief>,
     definitions: BTreeMap<String, Definition>,
     facts: BTreeMap<String, Fact>,
+    /// Fact keys by predicate, and by (predicate, argument position, value).
+    /// Facts are never removed, so the index only grows with `insert_fact`.
+    by_pred: BTreeMap<String, BTreeSet<String>>,
+    by_arg: BTreeMap<(String, usize, String), BTreeSet<String>>,
     rules: BTreeMap<String, RuleDef>,
     functions: BTreeMap<String, (String, Rc<Function>)>,
     arities: BTreeMap<String, usize>,
@@ -170,7 +174,42 @@ impl Knowledge {
 
     pub fn insert_fact(&mut self, fact: Fact) {
         self.arities.insert(fact.pred.clone(), fact.args.len());
+        self.by_pred
+            .entry(fact.pred.clone())
+            .or_default()
+            .insert(fact.key.clone());
+        for (position, arg) in fact.args.iter().enumerate() {
+            self.by_arg
+                .entry((fact.pred.clone(), position, arg.clone()))
+                .or_default()
+                .insert(fact.key.clone());
+        }
         self.facts.insert(fact.key.clone(), fact);
+    }
+
+    /// The admitted facts with this predicate whose arguments include each
+    /// `(position, value)` constraint, in key order. This is a superset of the
+    /// facts that match a pattern with those constants: the caller still runs
+    /// `match` on each one, so the index can narrow a search but never admit.
+    pub fn facts_matching(&self, pred: &str, constraints: &[(usize, String)]) -> Vec<&Fact> {
+        let mut smallest: Option<&BTreeSet<String>> = None;
+        for (position, value) in constraints {
+            let keys = match self
+                .by_arg
+                .get(&(pred.to_owned(), *position, value.clone()))
+            {
+                Some(keys) => keys,
+                None => return Vec::new(),
+            };
+            if smallest.is_none_or(|best| keys.len() < best.len()) {
+                smallest = Some(keys);
+            }
+        }
+        let keys = match smallest.or_else(|| self.by_pred.get(pred)) {
+            Some(keys) => keys,
+            None => return Vec::new(),
+        };
+        keys.iter().filter_map(|key| self.facts.get(key)).collect()
     }
 
     /// A forbidden atom is an explicit constraint, not a fact. Its absence from
