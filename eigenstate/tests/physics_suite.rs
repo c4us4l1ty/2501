@@ -129,6 +129,22 @@ const CASES: &[Case] = &[
             },
         ],
     },
+    // The same law from noisy data, within about 0.8% per observation. Averaging
+    // the implied constants recovers 0.5 and every observation agrees within the
+    // tolerance. Trusting the first observation alone refuses the true law, so
+    // this case also checks the averaging.
+    Case {
+        name: "kinetic_law_noisy",
+        steps: &[Step {
+            file: "fit_kinetic_noisy.es",
+            exit: 0,
+            contains: &[
+                "admitted: law energy = 0.5 * mass^1 * speed^2 (evidence: m1;m2;m3;m4; largest disagreement 0.81%)",
+                "fit energy from mass, speed: 1 law(s) accepted",
+            ],
+            lacks: &["disagrees by"],
+        }],
+    },
     // A wrong constant (1 for the true 1/2) for the right shape is refused by
     // the gate, against the same observations.
     Case {

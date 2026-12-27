@@ -469,9 +469,10 @@ impl<'a> Machine<'a> {
         vars.push(target.to_owned());
         let evidence = self.knowledge.observations_with(&vars);
         let evidence_ids: Vec<String> = evidence.iter().map(|(id, _)| (*id).to_owned()).collect();
-        if let Err(reason) = check_law(&evidence, target, inputs, exponents, constant) {
-            return self.refuse_candidate(&format!("law {key}: {reason}"));
-        }
+        let largest = match check_law(&evidence, target, inputs, exponents, constant) {
+            Ok(largest) => largest,
+            Err(reason) => return self.refuse_candidate(&format!("law {key}: {reason}")),
+        };
         let inputs_text = inputs.join(",");
         let exponent_text = exponents
             .iter()
@@ -491,8 +492,9 @@ impl<'a> Machine<'a> {
             self.provenance.as_str(),
         ])?;
         println!(
-            "admitted: law {} (evidence: {evidence_text})",
-            describe_claim(target, inputs, exponents, constant)
+            "admitted: law {} (evidence: {evidence_text}; largest disagreement {:.2}%)",
+            describe_claim(target, inputs, exponents, constant),
+            largest * 100.0
         );
         let provenance = self.provenance.clone();
         self.knowledge.insert_law(

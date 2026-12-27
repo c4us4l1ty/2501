@@ -7,10 +7,12 @@
 # candidate is recorded as negative knowledge. Nothing here can admit a law the
 # gate has not checked.
 #
-# The constant for each exponent vector is taken from the first observation that
-# measures all the variables, and the gate checks it against every observation.
-# A noisy first observation can hide a true law. The result is then "no
-# admissible candidate", never a wrong law.
+# The constant for each exponent vector is the mean of the constants that the
+# observations imply, one per observation that measures all the variables. So
+# measurement noise is averaged, not read from one observation. The gate then
+# checks every observation against that constant. An observation that disagrees
+# beyond the tolerance refutes the law, whichever observation it is. The result
+# is "no admissible candidate" when no law fits, never a wrong law.
 mind fit
 
 # The SI value that a [variable, value] pair list gives for var.
@@ -21,6 +23,15 @@ def value_in(pairs, var)
     end
   end
   return none
+end
+
+# The SI values of the inputs, in order, from one observation's pairs.
+def input_values(pairs, inputs)
+  let out = []
+  for name in inputs
+    set out = append(out, value_in(pairs, name))
+  end
+  return out
 end
 
 # The product of values[i] to the power exponents[i].
@@ -55,14 +66,13 @@ def fit_laws(target, inputs)
   if len(evidence) == 0
     return 0
   end
-  let pairs = item(item(evidence, 0), 1)
-  let target_value = value_in(pairs, target)
-  let input_values = []
-  for name in inputs
-    set input_values = append(input_values, value_in(pairs, name))
-  end
   for exps in exponent_vectors(len(inputs))
-    let constant = target_value / monomial(input_values, exps)
+    let total = 0.0
+    for observed in evidence
+      let pairs = item(observed, 1)
+      set total = total + value_in(pairs, target) / monomial(input_values(pairs, inputs), exps)
+    end
+    let constant = total / len(evidence)
     if admit_law(target, inputs, exps, constant)
       set accepted = accepted + 1
     end

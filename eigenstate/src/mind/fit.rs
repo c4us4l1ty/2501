@@ -87,7 +87,10 @@ pub fn describe_claim(target: &str, inputs: &[String], exponents: &[i32], consta
     )
 }
 
-/// Decides a claim against the evidence.
+/// Decides a claim against the evidence. On acceptance, returns the largest
+/// relative disagreement between the claim and any observation, as a fraction.
+/// It is evidence of fit quality: the claim passed because this value is within
+/// TOLERANCE.
 ///
 /// Each evidence item is an observation id and the observation itself. The
 /// caller selects the observations that measure every variable of the claim.
@@ -97,7 +100,7 @@ pub fn check_law(
     inputs: &[String],
     exponents: &[i32],
     constant: f64,
-) -> Result<(), String> {
+) -> Result<f64, String> {
     if !is_positive(constant) {
         return Err("the constant must be a positive number".to_owned());
     }
@@ -130,6 +133,7 @@ pub fn check_law(
         ));
     }
 
+    let mut largest = 0.0_f64;
     for (id, observation) in evidence {
         let measured_target = observation
             .values
@@ -153,8 +157,9 @@ pub fn check_law(
                 TOLERANCE * 100.0
             ));
         }
+        largest = largest.max(relative);
     }
-    Ok(())
+    Ok(largest)
 }
 
 #[cfg(test)]
