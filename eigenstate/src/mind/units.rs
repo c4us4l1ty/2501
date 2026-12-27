@@ -151,10 +151,10 @@ pub fn dims_text(dims: Dims) -> String {
     let mut numerator = Vec::new();
     let mut denominator = Vec::new();
     for (index, &exponent) in dims.0.iter().enumerate() {
-        if exponent > 0 {
-            numerator.push(power_text(BASE_UNITS[index], exponent));
-        } else if exponent < 0 {
-            denominator.push(power_text(BASE_UNITS[index], -exponent));
+        match exponent.signum() {
+            1 => numerator.push(power_text(BASE_UNITS[index], exponent)),
+            -1 => denominator.push(power_text(BASE_UNITS[index], -exponent)),
+            _ => {}
         }
     }
     let top = if numerator.is_empty() {
