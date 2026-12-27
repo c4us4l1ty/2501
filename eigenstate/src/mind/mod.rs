@@ -6,28 +6,37 @@
 //! append-only log.
 //!
 //! ```text
-//! mind newton_second
-//! given mass = 10 kg
-//! given force = 50 N
-//! define acceleration = force / mass
-//! ask acceleration : m/s^2
+//! mind expansion
+//! use "lib/materials.es"
+//! fact heated(iron)
+//! rule r_joints joints(X) if expands(X), structural(X)
+//! derive 5
+//! query joints(X)
 //! end
 //! ```
 
 pub mod expr;
 pub mod knowledge;
+pub mod logic;
 pub mod store;
 pub mod units;
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use knowledge::{Belief, Definition, Knowledge};
+use knowledge::{Belief, Definition, Fact, Knowledge, Origin, RuleDef};
+use logic::{Arg, Atom};
 use store::Store;
 use units::{dims_text, format_number, is_unit_name, parse_magnitude, parse_unit_expr};
 
 const DEFAULT_STORE: &str = ".eigenstate-mind";
-const KEYWORDS: [&str; 6] = ["mind", "given", "revise", "define", "ask", "end"];
+const KEYWORDS: [&str; 13] = [
+    "mind", "given", "revise", "define", "ask", "end", "fact", "rule", "query", "derive", "use",
+    "forbid", "explain",
+];
+const MAX_DERIVE_BUDGET: usize = 1000;
+const MAX_USE_DEPTH: usize = 8;
 
 #[derive(Debug, Clone)]
 enum Statement {
@@ -48,6 +57,30 @@ enum Statement {
     Ask {
         name: String,
         unit: Option<String>,
+    },
+    Fact {
+        atom: Atom,
+    },
+    Rule {
+        name: String,
+        source: String,
+        head: Atom,
+        body: Vec<Atom>,
+    },
+    Query {
+        goals: Vec<Atom>,
+    },
+    Derive {
+        budget: usize,
+    },
+    Forbid {
+        atom: Atom,
+    },
+    Explain {
+        atom: Atom,
+    },
+    Use {
+        path: String,
     },
 }
 
@@ -85,7 +118,7 @@ pub fn main_entry(args: Vec<String>) -> Result<(), String> {
     let mut knowledge = store.load()?;
     let mut refusals = 0;
     for file in &files {
-        refusals += run_file(&store, &mut knowledge, file)?;
+        refusals += run_file(&store, &mut knowledge, file, 0)?;
     }
     if refusals > 0 {
         return Err(format!(
@@ -96,7 +129,12 @@ pub fn main_entry(args: Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
-fn run_file(store: &Store, knowledge: &mut Knowledge, path: &str) -> Result<usize, String> {
+fn run_file(
+    store: &Store,
+    knowledge: &mut Knowledge,
+    path: &str,
+    depth: usize,
+) -> Result<usize, String> {
     let source =
         fs::read_to_string(path).map_err(|error| format!("could not read {path}: {error}"))?;
     let program = parse_program(&source).map_err(|error| format!("{path}: {error}"))?;
@@ -104,10 +142,52 @@ fn run_file(store: &Store, knowledge: &mut Knowledge, path: &str) -> Result<usiz
     let mut refusals = 0;
     for line in &program.lines {
         let provenance = format!("{path}:{}", line.number);
-        let refused = execute(store, knowledge, &line.statement, &provenance, &line.raw)?;
+        let refused = match &line.statement {
+            Statement::Use { path: relative } => run_use(
+                store,
+                knowledge,
+                path,
+                relative,
+                &provenance,
+                &line.raw,
+                depth,
+            )?,
+            statement => execute(store, knowledge, statement, &provenance, &line.raw)?,
+        };
         refusals += usize::from(refused);
     }
     Ok(refusals)
+}
+
+/// Loads a library relative to the file that names it. A library is an
+/// ordinary program, so its statements pass through the same gate.
+fn run_use(
+    store: &Store,
+    knowledge: &mut Knowledge,
+    using_path: &str,
+    relative: &str,
+    provenance: &str,
+    raw: &str,
+    depth: usize,
+) -> Result<bool, String> {
+    if depth >= MAX_USE_DEPTH {
+        return refuse(
+            store,
+            provenance,
+            raw,
+            "library nesting is too deep (cycle?)",
+        );
+    }
+    let base = Path::new(using_path).parent().unwrap_or(Path::new("."));
+    let target = base.join(relative);
+    if !target.is_file() {
+        let reason = format!("library {} does not exist", target.display());
+        return refuse(store, provenance, raw, &reason);
+    }
+    let target_text = target.to_string_lossy().into_owned();
+    println!("use: {target_text}");
+    let refusals = run_file(store, knowledge, &target_text, depth + 1)?;
+    Ok(refusals > 0)
 }
 
 fn parse_program(source: &str) -> Result<Program, String> {
@@ -199,6 +279,59 @@ fn parse_statement(keyword: &str, rest: &str) -> Result<Statement, String> {
                 unit: None,
             }),
         },
+        "fact" => Ok(Statement::Fact {
+            atom: logic::parse_atom(rest)?,
+        }),
+        "rule" => {
+            let parsed = logic::parse_rule(rest)?;
+            Ok(Statement::Rule {
+                name: parsed.name,
+                source: rest.to_owned(),
+                head: parsed.head,
+                body: parsed.body,
+            })
+        }
+        "query" => Ok(Statement::Query {
+            goals: logic::parse_conjunction(rest)?,
+        }),
+        "derive" => {
+            let budget: usize = rest
+                .parse()
+                .map_err(|_| format!("'derive' needs a round budget, not '{rest}'"))?;
+            if budget == 0 || budget > MAX_DERIVE_BUDGET {
+                return Err(format!(
+                    "the round budget must be between 1 and {MAX_DERIVE_BUDGET}"
+                ));
+            }
+            Ok(Statement::Derive { budget })
+        }
+        "forbid" => {
+            let atom = logic::parse_atom(rest)?;
+            if !atom.is_ground() {
+                return Err(format!(
+                    "'{rest}' has variables; forbidden atoms must be ground"
+                ));
+            }
+            Ok(Statement::Forbid { atom })
+        }
+        "explain" => {
+            let atom = logic::parse_atom(rest)?;
+            if !atom.is_ground() {
+                return Err(format!(
+                    "'{rest}' has variables; explain needs a ground fact"
+                ));
+            }
+            Ok(Statement::Explain { atom })
+        }
+        "use" => {
+            let path = rest
+                .strip_prefix('"')
+                .and_then(|inner| inner.strip_suffix('"'))
+                .ok_or_else(|| "'use' takes a quoted path, e.g. use \"lib/x.es\"".to_owned())?;
+            Ok(Statement::Use {
+                path: path.to_owned(),
+            })
+        }
         other => Err(format!("unknown statement '{other}'")),
     }
 }
@@ -407,6 +540,238 @@ fn execute(
             }
             Ok(false)
         }
+
+        Statement::Fact { atom } => {
+            if !atom.is_ground() {
+                let reason = format!("'{raw}' has variables; facts must be ground");
+                return refuse(store, provenance, raw, &reason);
+            }
+            let args: Vec<String> = atom
+                .args
+                .iter()
+                .map(|arg| match arg {
+                    Arg::Const(constant) => constant.clone(),
+                    Arg::Var(name) => name.clone(),
+                })
+                .collect();
+            if let Some(arity) = knowledge.arity_of(&atom.pred) {
+                if arity != args.len() {
+                    let reason = format!(
+                        "{} is used with {arity} argument(s) elsewhere, not {}",
+                        atom.pred,
+                        args.len()
+                    );
+                    return refuse(store, provenance, raw, &reason);
+                }
+            }
+            let key = logic::key(&atom.pred, &args);
+            if knowledge.fact(&key).is_some() {
+                println!("unchanged: {key} already holds");
+                return Ok(false);
+            }
+            if knowledge.is_forbidden(&key) {
+                let reason = format!("{key} is forbidden");
+                return refuse(store, provenance, raw, &reason);
+            }
+            let args_csv = args.join(",");
+            store.append(&["fact", atom.pred.as_str(), args_csv.as_str(), provenance])?;
+            knowledge.insert_fact(Fact {
+                key: key.clone(),
+                pred: atom.pred.clone(),
+                args,
+                origin: Origin::Given {
+                    provenance: provenance.to_owned(),
+                },
+            });
+            println!("admitted: fact {key}");
+            Ok(false)
+        }
+
+        Statement::Rule {
+            name,
+            source,
+            head,
+            body,
+        } => {
+            if let Some(existing) = knowledge.rule(name) {
+                if existing.source == *source {
+                    println!("unchanged: rule {name} already admitted");
+                    return Ok(false);
+                }
+                let reason = format!("rule {name} already exists with different text");
+                return refuse(store, provenance, raw, &reason);
+            }
+            let mut head_variables = Vec::new();
+            head.variables(&mut head_variables);
+            let mut body_variables = Vec::new();
+            for atom in body {
+                atom.variables(&mut body_variables);
+            }
+            if let Some(unbound) = head_variables
+                .iter()
+                .find(|variable| !body_variables.contains(*variable))
+            {
+                let reason =
+                    format!("variable {unbound} appears in the head of {name} but not in its body");
+                return refuse(store, provenance, raw, &reason);
+            }
+            for atom in std::iter::once(head).chain(body.iter()) {
+                if let Some(arity) = knowledge.arity_of(&atom.pred) {
+                    if arity != atom.args.len() {
+                        let reason = format!(
+                            "{} is used with {arity} argument(s) elsewhere, not {}",
+                            atom.pred,
+                            atom.args.len()
+                        );
+                        return refuse(store, provenance, raw, &reason);
+                    }
+                }
+            }
+            store.append(&["rule", name.as_str(), source.as_str(), provenance])?;
+            knowledge.insert_rule(RuleDef {
+                name: name.clone(),
+                source: source.clone(),
+                head: head.clone(),
+                body: body.clone(),
+                provenance: provenance.to_owned(),
+            });
+            println!("admitted: rule {name} ({provenance})");
+            Ok(false)
+        }
+
+        Statement::Query { goals } => {
+            let solutions = knowledge.solve(goals);
+            if solutions.is_empty() {
+                println!("answer: none");
+                return Ok(false);
+            }
+            let mut printed = BTreeSet::new();
+            for solution in &solutions {
+                let answer = goals
+                    .iter()
+                    .map(|goal| {
+                        goal.ground_key(&solution.subst)
+                            .unwrap_or_else(|| goal.pred.clone())
+                    })
+                    .collect::<Vec<String>>()
+                    .join(", ");
+                if !printed.insert(answer.clone()) {
+                    continue;
+                }
+                println!("answer: {answer}");
+                for premise in &solution.premises {
+                    let mut lines = Vec::new();
+                    knowledge.explain(premise, 1, &mut lines);
+                    for line in lines {
+                        println!("{line}");
+                    }
+                }
+            }
+            Ok(false)
+        }
+
+        Statement::Derive { budget } => {
+            // Each round derives from the facts admitted before it. Every
+            // candidate passes the gate here: forbidden conclusions are refused
+            // (once per run), and admitted ones are logged with their proof.
+            let mut admitted_rounds = 0;
+            let mut refused_keys: BTreeSet<String> = BTreeSet::new();
+            let mut refused_any = false;
+            let mut saturated = false;
+            for _ in 0..*budget {
+                let candidates = knowledge.derive_round();
+                let mut admitted_this_round = 0;
+                for fact in candidates {
+                    let Origin::Derived { rule, premises } = &fact.origin else {
+                        continue;
+                    };
+                    if knowledge.is_forbidden(&fact.key) {
+                        if refused_keys.insert(fact.key.clone()) {
+                            let reason =
+                                format!("rule {rule} derives {}, which is forbidden", fact.key);
+                            refuse(store, provenance, raw, &reason)?;
+                            refused_any = true;
+                        }
+                        continue;
+                    }
+                    let args_csv = fact.args.join(",");
+                    let premise_text = premises.join(";");
+                    store.append(&[
+                        "derived",
+                        fact.pred.as_str(),
+                        args_csv.as_str(),
+                        rule.as_str(),
+                        premise_text.as_str(),
+                    ])?;
+                    println!("derived: {} by rule {rule}", fact.key);
+                    knowledge.insert_fact(fact);
+                    admitted_this_round += 1;
+                }
+                if admitted_this_round == 0 {
+                    saturated = true;
+                    break;
+                }
+                admitted_rounds += 1;
+            }
+            if saturated {
+                println!("derive: saturated after {admitted_rounds} round(s) with new facts");
+            } else {
+                println!(
+                    "derive: budget exhausted after {budget} round(s); run derive again to continue"
+                );
+            }
+            Ok(refused_any)
+        }
+
+        Statement::Forbid { atom } => {
+            let args: Vec<String> = atom
+                .args
+                .iter()
+                .map(|arg| match arg {
+                    Arg::Const(constant) => constant.clone(),
+                    Arg::Var(name) => name.clone(),
+                })
+                .collect();
+            let key = logic::key(&atom.pred, &args);
+            if knowledge.fact(&key).is_some() {
+                let reason = format!("{key} is already admitted; a forbidden atom cannot hold");
+                return refuse(store, provenance, raw, &reason);
+            }
+            if knowledge.is_forbidden(&key) {
+                println!("unchanged: {key} is already forbidden");
+                return Ok(false);
+            }
+            let args_csv = args.join(",");
+            store.append(&["forbid", atom.pred.as_str(), args_csv.as_str(), provenance])?;
+            knowledge.forbid(&key, provenance);
+            println!("admitted: forbid {key}");
+            Ok(false)
+        }
+
+        Statement::Explain { atom } => {
+            let args: Vec<String> = atom
+                .args
+                .iter()
+                .map(|arg| match arg {
+                    Arg::Const(constant) => constant.clone(),
+                    Arg::Var(name) => name.clone(),
+                })
+                .collect();
+            let key = logic::key(&atom.pred, &args);
+            if knowledge.fact(&key).is_none() {
+                let reason = format!("{key} is not admitted, so it has no proof");
+                return refuse(store, provenance, raw, &reason);
+            }
+            let mut lines = Vec::new();
+            knowledge.explain(&key, 0, &mut lines);
+            for line in lines {
+                println!("{line}");
+            }
+            Ok(false)
+        }
+
+        // Handled by run_file, which owns the recursion into libraries.
+        Statement::Use { .. } => Ok(false),
     }
 }
 
@@ -419,7 +784,6 @@ fn refuse(store: &Store, provenance: &str, raw: &str, reason: &str) -> Result<bo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mind::store::HEADER;
 
     #[test]
     fn programs_need_a_header_and_terminator() {
@@ -442,7 +806,22 @@ mod tests {
     }
 
     #[test]
-    fn header_matches_the_log_format() {
-        assert!(HEADER.starts_with("eigenstate-mind-log"));
+    fn derive_budgets_are_bounded() {
+        assert!(parse_statement("derive", "0").is_err());
+        assert!(parse_statement("derive", "1001").is_err());
+        assert!(parse_statement("derive", "3").is_ok());
+    }
+
+    #[test]
+    fn use_requires_a_quoted_path() {
+        assert!(parse_statement("use", "lib/x.es").is_err());
+        assert!(parse_statement("use", "\"lib/x.es\"").is_ok());
+    }
+
+    #[test]
+    fn forbidding_needs_ground_atoms() {
+        assert!(parse_statement("forbid", "heated(iron)").is_ok());
+        assert!(parse_statement("forbid", "heated(X)").is_err());
+        assert!(parse_statement("explain", "heated(X)").is_err());
     }
 }

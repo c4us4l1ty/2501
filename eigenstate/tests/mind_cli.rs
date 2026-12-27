@@ -112,3 +112,130 @@ fn malformed_programs_run_nothing() {
     let _ = fs::remove_file(&bad);
     let _ = fs::remove_dir_all(&store);
 }
+
+#[test]
+fn chained_derivation_is_budgeted_proved_and_survives_restart() {
+    let store = std::env::temp_dir().join(format!("eigenstate-mind-chain-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&store);
+
+    let first = run(&store, &["examples/mind/chain.es"]);
+    let first_out = String::from_utf8_lossy(&first.stdout).into_owned();
+    assert!(first.status.success(), "{first_out}");
+    assert!(
+        first_out.contains("derive: budget exhausted after 1 round(s)"),
+        "{first_out}"
+    );
+    assert!(
+        first_out.contains(
+            "derived: has_property(copper,conducts_electricity) by rule inherit_property"
+        ),
+        "{first_out}"
+    );
+    // The proof names both rules and walks back to the given facts.
+    assert!(first_out.contains("by rule isa_transitive"), "{first_out}");
+    assert!(
+        first_out.contains("is_a(copper,metal): given at"),
+        "{first_out}"
+    );
+    assert!(first_out.contains("saturated"), "{first_out}");
+
+    // A fresh process answers from the log alone, with the same proof.
+    let second = run(&store, &["examples/mind/chain_restart.es"]);
+    let second_out = String::from_utf8_lossy(&second.stdout).into_owned();
+    assert!(second.status.success(), "{second_out}");
+    assert!(
+        second_out.contains("answer: has_property(copper,conducts_electricity)"),
+        "{second_out}"
+    );
+    assert!(
+        second_out.contains("by rule isa_transitive"),
+        "{second_out}"
+    );
+    assert!(
+        !second_out.contains("derived:"),
+        "restart must not re-derive: {second_out}"
+    );
+
+    let log = fs::read_to_string(store.join("events.log")).expect("event log");
+    assert!(log
+        .lines()
+        .any(|line| line.starts_with("rule\tisa_transitive\t")));
+    assert!(log.lines().any(|line| line
+        .starts_with("derived\thas_property\tcopper,conducts_electricity\tinherit_property\t")));
+
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn forbidden_conclusions_are_refused_and_recorded() {
+    let store = std::env::temp_dir().join(format!("eigenstate-mind-forbid-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&store);
+
+    let output = run(&store, &["examples/mind/forbidden.es"]);
+    let out = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("rule isa_transitive derives is_a(copper,insulator), which is forbidden"),
+        "{out}"
+    );
+    assert!(out.contains("is_a(copper,insulator) is forbidden"), "{out}");
+    assert!(
+        out.contains("is_a(copper,metal) is already admitted; a forbidden atom cannot hold"),
+        "{out}"
+    );
+    // The good statement after the refusals still answers from the record.
+    assert!(out.contains("is_a(copper,metal): given at"), "{out}");
+
+    let log = fs::read_to_string(store.join("events.log")).expect("event log");
+    assert!(log
+        .lines()
+        .any(|line| line.starts_with("forbid\tis_a\tcopper,insulator\t")));
+    assert!(
+        !log.lines()
+            .any(|line| line.starts_with("derived\tis_a\tcopper,insulator\t")),
+        "a forbidden conclusion must never be admitted"
+    );
+    assert!(
+        log.lines()
+            .filter(|line| line.starts_with("refused\t"))
+            .count()
+            >= 3
+    );
+
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn unsafe_rules_are_refused_at_admission() {
+    let name = format!("eigenstate-mind-unsafe-{}", std::process::id());
+    let store = std::env::temp_dir().join(&name);
+    let _ = fs::remove_dir_all(&store);
+    let program = std::env::temp_dir().join(format!("{name}.es"));
+    fs::write(
+        &program,
+        "mind unsafe\nfact metal(copper)\nrule invents has_property(X, P) if metal(X)\nend\n",
+    )
+    .expect("write program");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_eigenstate-orbit-lab"))
+        .arg("mind")
+        .arg("--store")
+        .arg(&store)
+        .arg(&program)
+        .output()
+        .expect("run eigenstate mind");
+    let out = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("variable P appears in the head of invents but not in its body"),
+        "{out}"
+    );
+    let log = fs::read_to_string(store.join("events.log")).expect("event log");
+    assert!(
+        !log.lines().any(|line| line.starts_with("rule\t")),
+        "an unsafe rule must not be admitted"
+    );
+
+    let _ = fs::remove_file(&program);
+    let _ = fs::remove_dir_all(&store);
+}

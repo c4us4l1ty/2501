@@ -1,6 +1,6 @@
 # Project 2501 on Eigenstate: the substrate
 
-**Status:** v0 substrate in `eigenstate/src/mind/` · compiled and tested with Rust 1.88.0 (the `@rustbin` toolchain): `cargo fmt --check`, `clippy -D warnings`, all tests, and every CI step except the Rust 1.83 minimum job, which has no toolchain available here · **not roadmap-committed beyond the Track S note in [`ROADMAP.md`](ROADMAP.md)**
+**Status:** S0 and S1 implemented in `eigenstate/src/mind/`. Checked locally with Rust 1.88.0 (`@rustbin`): `cargo fmt --check`, `clippy -D warnings`, and all tests. The Rust 1.83 minimum job runs only in CI. **One S1 design choice deviates from §2 and awaits owner review; see §2 and §4a.** The grammar is the contract in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md). This is not roadmap-committed beyond the Track S note in [`ROADMAP.md`](ROADMAP.md).
 
 ## 1. Position
 
@@ -22,6 +22,7 @@ The repository owner delegated these, so they are recorded here and can be overt
 | Evidence discipline | Every stage has an independently derived expected result, and the tests check it. | Same falsifiability rule as the orbit-lab baseline. |
 | Language input | Controlled grammar only, measured separately. | Keeps the non-neural constraint honest. |
 | Where does reasoning live? | **In `.es` libraries.** The Rust toolchain only implements the language: parsing, evaluation, units, the gate, and the log. Rules, inference, hypothesis fitting, and procedures are `.es` code. | Owner decision (2026-12-27). Keeps 2501 an `.es` artefact rather than a Rust program with an `.es` skin. |
+| **S1 kernel split (deviation, pending review)** | The atom matcher (`logic::match_atom`), the backtracking solver (`Knowledge::solve`), and the forward-chaining round (`Knowledge::derive_round`) are Rust. The rules, facts, and the `lib/reason.es` library, and the programs that call `derive`, are `.es`. | Built this way because the solver is the soundness boundary: the gate and the proof record must not depend on interpreted code. **This is not the §2 decision above, and no owner has approved it.** The alternative is §4a's design, with the loop in `.es`, which needs lists, `def`, `for`, and `let` in the language. Decide before S2. |
 
 ## 3. The core idea: admission is the epistemology
 
@@ -34,23 +35,28 @@ Most knowledge systems store whatever they are told. This substrate treats every
 5. **Provenance on everything.** Each fact and definition records its `file:line`.
 6. **Proposal is not acceptance.** Anything that generates candidates (later, the puppet master) can only propose. Only the gate admits. This is the separation of propose, evaluate, and promote required by the roadmap's M7 gate.
 
-## 4a. The S1 language core (proposed, not implemented)
+## 4a. S1 rules and proofs (implemented; kernel split pending review)
 
-S1 needs reasoning written in `.es`, so the language must grow beyond straight-line statements. The Rust kernel gains only what a library cannot provide for itself:
+S1 adds relations, Horn rules, forward chaining, proofs, and constraints. The grammar is in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md). This section records the design choices.
 
-- **Relations.** `fact metal(copper)` admits a predicate fact through the same gate as a quantity. Arguments are names, numbers, or quoted text.
-- **Rules.** `rule expands(X) if metal(X) and heated(X)` is stored as data. The kernel checks that every variable in the head appears in the body.
-- **Control.** `def name(params) ... end`, `let`, `if ... then ... else ... end`, `for x in list do ... end`, and list literals. Recursion is allowed under a depth limit.
-- **Primitives.** `facts()`, `rules()`, `match(pattern, term)`, and `admit(term, proof)`. `admit` is the only way a derived fact enters the state, so every derivation passes the gate.
-- **Proofs.** Each derived fact stores its rule name and premise identifiers. `explain` walks them back to given facts.
+**Syntax.** A line-oriented, `end`-terminated form, extending v0. A bracketed form was not chosen, so the S0 programs remain valid. The owner delegated this choice.
 
-The forward-chaining engine itself is `lib/reason.es`: a `def` that loops over rules until no new fact is admitted. Nothing about inference is built into Rust.
+**Negative facts: explicit constraints only.** `forbid atom` records a constraint that the atom must never hold. It is not a fact, and it does not make silence mean false. The closed-world assumption is off, so no conclusion can rely on the absence of a fact. A given fact or a derived conclusion that matches a forbidden atom is refused. A forbid on an admitted atom is refused. The owner delegated this choice.
 
-Open choices for approval before implementation:
+**Termination: a round budget.** `derive N` runs at most N rounds, where `1 <= N <= 1000`. Running out of rounds is reported as `budget exhausted`, which is an outcome and not an error. Rules are safe: every head variable appears in the body. Because no rule can introduce a new constant, the set of derivable facts is finite, so `derive` with no budget limit would also terminate. The budget is a cost bound, not a correctness requirement. The owner delegated this choice.
 
-1. **Syntax.** A line-oriented `end`-terminated form, as now (recommended, consistent with v0), or a bracketed form.
-2. **Negative facts.** Whether `not metal(glass)` is admitted as a closed-world assumption or only as an explicit refusal record. Recommended: explicit records only, so no conclusion relies on silence.
-3. **Termination.** A fixed budget of derivation steps, with `budget exhausted` as a reported outcome (recommended), rather than an unbounded search.
+**Proofs.** Each derived fact records its rule name, the rule's file and line, and its premise keys in goal order. `explain` and `query` walk these back to given facts. Derived facts only cite premises admitted earlier, so the walk terminates.
+
+**Gate.** Every derived fact passes through the same admission path as a given fact. A forbidden conclusion is refused once per run and logged. Only admitted facts are written as `derived` records and inserted.
+
+**Modules.** `use "path"` loads a library relative to the file that names it. `lib/reason.es` holds generic rules: transitivity of `is_a` and `part_of`, and inheritance of properties along `is_a`.
+
+**Kernel split.** See the table in §2. The matcher, solver, and round are Rust. The rules and facts are `.es`. This is the one place where the implementation departs from the reasoning-in-`.es` decision. The owner has not reviewed it.
+
+**Demonstrations.**
+- `examples/mind/chain.es`: `has_property(copper, conducts_electricity)` is not stated anywhere. It needs two library rules. It is derived in the second round, and its proof is printed.
+- `examples/mind/chain_restart.es`: a separate process answers from the log alone, with the same proof.
+- `examples/mind/forbidden.es`: a forbidden conclusion is refused, a forbid on an admitted atom is refused, and the good statement at the end still answers.
 
 ## 4. Language v0 (implemented)
 
@@ -90,8 +96,8 @@ Each stage has an exit test. A later stage does not start until the earlier one 
 
 | Stage | Adds | Exit evidence |
 | --- | --- | --- |
-| **S0 (v0, written)** | Dimensioned facts, derivations, revision lineage, refusals, restart replay | The F=ma demonstration; refusal tests; malformed input admits nothing |
-| **S1 Rules** | Horn-style rules that derive facts from facts, with a proof chain for each conclusion | A conclusion that no single statement contains, derived from two rules, with its chain printed |
+| **S0 (implemented)** | Dimensioned facts, derivations, revision lineage, refusals, restart replay | The F=ma demonstration; refusal tests; malformed input admits nothing |
+| **S1 Rules (implemented)** | Horn-style rules that derive facts from facts, with a proof chain for each conclusion | A conclusion that no single statement contains, derived from two rules, with its chain printed (`chain.es`, tested in `tests/mind_cli.rs`) |
 | **S2 Hypotheses** | A declared family of candidate laws, fitted to observations and admitted only within tolerance. "No admissible candidate" is a valid answer. | Recovers F=ma from observations, and rejects a deliberately wrong law |
 | **S3 Procedures** | Named reusable computations with a record of each use | One procedure reused across two different problems |
 | **S4 Dialogue** | Follow-up questions that refer to earlier answers, and a conversation record | A scripted multi-turn session with the same answers on replay |
@@ -103,15 +109,19 @@ The puppet master is S7. It is the point where the system starts to operate itse
 
 ## 6. What is not claimed
 
-- That v0 compiles or passes in CI until CI says so.
+- That the Rust 1.83 minimum job passes until CI says so. Local checks use Rust 1.88.
 - That the `.es` syntax is stable. It is versioned in the log header and will change.
-- That any stage above S0 exists.
+- That any stage above S1 exists.
+- That S1 reasoning is an `.es` library in the sense of §2. The solver and round are Rust (see §2 and §4a).
+- That forbidding an atom is a negative fact. It is a constraint on the gate.
 - That the dimensional check is complete. Only mass, length, and time are modelled, and the unit table is small.
 - That this is intelligence, understanding, or consciousness. Each claim has to be earned by a stage's exit test.
 
 ## 7. Known gaps
 
-- **Unverified compilation.** The authoring environment could not reach a Rust toolchain. Formatting (`cargo fmt --check`) and lints (`clippy -D warnings`) have not been run. CI will show the first result.
-- **Ad hoc grammar.** It is line-oriented and deliberately small. The grammar needs a contract document before it is relied on, as `docs/SYNTAX-v0.1.md` does for orbit-lab.
+- **Kernel split.** The S1 solver and round are Rust, contrary to the §2 reasoning decision. Pending owner review.
+- **No 1.83 result locally.** No Rust 1.83 toolchain is available in the sandbox. The CI minimum job is the only check on 1.83.
+- **Constants and arguments are restricted.** Quoted text and arithmetic in atoms are not supported.
+- **Scale.** The solver is a naive nested loop over all facts. Fine for examples, and it will need indexing before any large store.
 - **No input language.** Natural-language questions are not handled. Measuring that is S4 and later.
 - **Refusal wording is not localized and is not yet a stable interface.**

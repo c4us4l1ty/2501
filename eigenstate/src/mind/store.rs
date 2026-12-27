@@ -1,12 +1,14 @@
 //! Append-only event log. The admitted knowledge is the replay of this log, so
-//! a restart reproduces exactly what was admitted, and refusals stay on record.
+//! a restart reproduces exactly what was admitted, including every derived fact
+//! and the proof that produced it. Refusals stay on record but are not replayed.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::expr;
-use super::knowledge::{Belief, Definition, Knowledge};
+use super::knowledge::{Belief, Definition, Fact, Knowledge, Origin, RuleDef};
+use super::logic;
 
 pub const HEADER: &str = "eigenstate-mind-log\tv0";
 const LOG_FILE: &str = "events.log";
@@ -81,6 +83,14 @@ fn clean(text: &str) -> String {
         .collect()
 }
 
+fn args_from_csv(csv: &str) -> Vec<String> {
+    if csv.is_empty() {
+        Vec::new()
+    } else {
+        csv.split(',').map(str::to_owned).collect()
+    }
+}
+
 fn replay_record(knowledge: &mut Knowledge, line: &str) -> Result<(), String> {
     let fields: Vec<&str> = line.split('\t').collect();
     match fields.as_slice() {
@@ -99,6 +109,64 @@ fn replay_record(knowledge: &mut Knowledge, line: &str) -> Result<(), String> {
                     provenance: (*provenance).to_owned(),
                 },
             );
+            Ok(())
+        }
+        ["forbid", pred, csv, provenance] => {
+            let key = logic::key(pred, &args_from_csv(csv));
+            if knowledge.fact(&key).is_some() {
+                return Err(format!("{key} is forbidden but was already admitted"));
+            }
+            knowledge.forbid(&key, provenance);
+            Ok(())
+        }
+        ["fact", pred, csv, provenance] => {
+            let args = args_from_csv(csv);
+            let key = logic::key(pred, &args);
+            if knowledge.is_forbidden(&key) {
+                return Err(format!("{key} was admitted after it was forbidden"));
+            }
+            knowledge.insert_fact(Fact {
+                key,
+                pred: (*pred).to_owned(),
+                args,
+                origin: Origin::Given {
+                    provenance: (*provenance).to_owned(),
+                },
+            });
+            Ok(())
+        }
+        ["rule", name, source, provenance] => {
+            let parsed = logic::parse_rule(source)?;
+            if parsed.name != *name {
+                return Err(format!(
+                    "rule record names '{name}' but its text names '{}'",
+                    parsed.name
+                ));
+            }
+            knowledge.insert_rule(RuleDef {
+                name: parsed.name,
+                source: (*source).to_owned(),
+                head: parsed.head,
+                body: parsed.body,
+                provenance: (*provenance).to_owned(),
+            });
+            Ok(())
+        }
+        ["derived", pred, csv, rule, premises] => {
+            let args = args_from_csv(csv);
+            let key = logic::key(pred, &args);
+            if knowledge.is_forbidden(&key) {
+                return Err(format!("{key} was derived after it was forbidden"));
+            }
+            knowledge.insert_fact(Fact {
+                key,
+                pred: (*pred).to_owned(),
+                args,
+                origin: Origin::Derived {
+                    rule: (*rule).to_owned(),
+                    premises: premises.split(';').map(str::to_owned).collect(),
+                },
+            });
             Ok(())
         }
         ["refused", ..] => Ok(()),
