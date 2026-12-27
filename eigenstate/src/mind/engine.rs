@@ -484,11 +484,13 @@ impl<'a> Machine<'a> {
         self.refusals
     }
 
-    /// The gate for a law. A claim is admitted only if `check_law` accepts it
-    /// against every observation that measures its variables. The evidence is
-    /// selected here, never supplied by the caller. Returns true when the law is
-    /// now admitted, including when it already was with the same constant. A
-    /// refusal is recorded and changes nothing.
+    /// The gate for a law.
+    ///
+    /// A claim is admitted only if `check_law` accepts it against every
+    /// observation that measures its variables. The evidence is selected here,
+    /// never supplied by the caller. Returns true when the law is now admitted,
+    /// including when it already was with the same constant. A refusal is
+    /// recorded and changes nothing.
     pub fn admit_law(
         &mut self,
         target: &str,

@@ -18,6 +18,11 @@ use super::units::{dims_text, format_number, Dims};
 /// Largest relative disagreement between a law and an observation, as a fraction.
 pub const TOLERANCE: f64 = 0.01;
 
+/// True for a value that can enter a power law: finite and above zero.
+pub fn is_positive(value: f64) -> bool {
+    value.is_finite() && value > 0.0
+}
+
 #[derive(Clone, Debug)]
 pub struct Measured {
     pub number: f64,
@@ -82,9 +87,10 @@ pub fn describe_claim(target: &str, inputs: &[String], exponents: &[i32], consta
     )
 }
 
-/// Decides a claim against the evidence. Each evidence item is an observation
-/// id and the observation itself. The caller selects the observations that
-/// measure every variable of the claim.
+/// Decides a claim against the evidence.
+///
+/// Each evidence item is an observation id and the observation itself. The
+/// caller selects the observations that measure every variable of the claim.
 pub fn check_law(
     evidence: &[(&str, &Observation)],
     target: &str,
@@ -92,7 +98,7 @@ pub fn check_law(
     exponents: &[i32],
     constant: f64,
 ) -> Result<(), String> {
-    if !constant.is_finite() || constant <= 0.0 {
+    if !is_positive(constant) {
         return Err("the constant must be a positive number".to_owned());
     }
     if inputs.len() != exponents.len() {

@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use engine::{answer_text, answers_from, derive_outcome, goals_value, refuse, Machine};
-use fit::{check_law, describe_claim, Measured, Observation};
+use fit::{check_law, describe_claim, is_positive, Measured, Observation};
 use knowledge::{Belief, Definition, Fact, Knowledge, Origin, RuleDef};
 use lang::{parse_function, strip_comment, Function, Value};
 use logic::{Arg, Atom};
@@ -650,7 +650,7 @@ fn execute(
                 return refuse(store, provenance, raw, &reason);
             }
             for (var, measured) in &observation.values {
-                if !(measured.si.is_finite() && measured.si > 0.0) {
+                if !is_positive(measured.si) {
                     let reason = format!(
                         "{var} must be positive, but the observation gives {} {}",
                         format_number(measured.number),
