@@ -1,0 +1,785 @@
+//! The kernel side of the reasoning language.
+//!
+//! Rust provides three things: the evaluator that runs `.es` definitions, the
+//! builtins that expose admitted state (facts, rules, matching, substitution,
+//! list helpers), and the admission gate that every derived fact must pass.
+//! The solver and the derivation rounds are `.es` code in `lib/reason.es`.
+//!
+//! The gate verifies each proof itself. A library can waste rounds, and it can
+//! propose a wrong fact, but a fact is admitted only if an admitted rule, with
+//! the admitted premises, concludes exactly that fact.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::knowledge::{arg_names, is_variable_name, Fact, Knowledge, Origin, RuleDef};
+use super::lang::{BinOp, Expr, Function, Stmt, Value};
+use super::logic::{self, Arg, Atom, Subst};
+use super::store::Store;
+
+/// The names that library code may call without defining them.
+pub const BUILTINS: [&str; 11] = [
+    "facts", "rules", "match", "apply", "admit", "range", "len", "item", "tail", "append", "concat",
+];
+
+/// Ceiling on evaluation steps for one call from a statement. A runaway
+/// definition stops here as an error rather than hanging the run.
+const FUEL: u64 = 5_000_000;
+const MAX_DEPTH: usize = 64;
+const MAX_RANGE: i64 = 100_000;
+
+/// Records a refused statement or candidate and reports it.
+pub fn refuse(store: &Store, provenance: &str, raw: &str, reason: &str) -> Result<bool, String> {
+    store.append(&["refused", provenance, raw, reason])?;
+    println!("refused: {provenance}: {reason}");
+    Ok(true)
+}
+
+enum Flow {
+    Normal,
+    Return(Value),
+}
+
+/// One call from a statement. It borrows the knowledge for the call, so the
+/// state is changed only through the gate.
+pub struct Machine<'a> {
+    knowledge: &'a mut Knowledge,
+    store: &'a Store,
+    provenance: String,
+    raw: String,
+    refused_keys: BTreeSet<String>,
+    refusals: usize,
+    fuel: u64,
+    depth: usize,
+}
+
+impl<'a> Machine<'a> {
+    pub fn new(
+        knowledge: &'a mut Knowledge,
+        store: &'a Store,
+        provenance: &str,
+        raw: &str,
+    ) -> Machine<'a> {
+        Machine {
+            knowledge,
+            store,
+            provenance: provenance.to_owned(),
+            raw: raw.to_owned(),
+            refused_keys: BTreeSet::new(),
+            refusals: 0,
+            fuel: FUEL,
+            depth: 0,
+        }
+    }
+
+    pub fn has_function(&self, name: &str) -> bool {
+        self.knowledge.function(name).is_some()
+    }
+
+    /// Candidates the gate refused during this call.
+    pub fn refusals(&self) -> usize {
+        self.refusals
+    }
+
+    pub fn call(&mut self, name: &str, args: Vec<Value>) -> Result<Value, String> {
+        let function = self
+            .knowledge
+            .function(name)
+            .cloned()
+            .ok_or_else(|| format!("no definition named '{name}'"))?;
+        self.invoke(&function, args)
+    }
+
+    fn invoke(&mut self, function: &Function, args: Vec<Value>) -> Result<Value, String> {
+        if args.len() != function.params.len() {
+            return Err(format!(
+                "{} takes {} argument(s), not {}",
+                function.name,
+                function.params.len(),
+                args.len()
+            ));
+        }
+        if self.depth >= MAX_DEPTH {
+            return Err(format!(
+                "{} calls itself more than {MAX_DEPTH} levels deep",
+                function.name
+            ));
+        }
+        let mut env: BTreeMap<String, Value> = function.params.iter().cloned().zip(args).collect();
+        self.depth += 1;
+        let flow = self.exec_block(&function.body, &mut env);
+        self.depth -= 1;
+        match flow? {
+            Flow::Return(value) => Ok(value),
+            Flow::Normal => Ok(Value::None),
+        }
+    }
+
+    fn tick(&mut self) -> Result<(), String> {
+        if self.fuel == 0 {
+            return Err("the computation limit was reached".to_owned());
+        }
+        self.fuel -= 1;
+        Ok(())
+    }
+
+    fn exec_block(
+        &mut self,
+        statements: &[Stmt],
+        env: &mut BTreeMap<String, Value>,
+    ) -> Result<Flow, String> {
+        for statement in statements {
+            if let Flow::Return(value) = self.exec(statement, env)? {
+                return Ok(Flow::Return(value));
+            }
+        }
+        Ok(Flow::Normal)
+    }
+
+    fn exec(
+        &mut self,
+        statement: &Stmt,
+        env: &mut BTreeMap<String, Value>,
+    ) -> Result<Flow, String> {
+        self.tick()?;
+        match statement {
+            Stmt::Let(name, expr) => {
+                let value = self.eval(expr, env)?;
+                env.insert(name.clone(), value);
+                Ok(Flow::Normal)
+            }
+            Stmt::Set(name, expr) => {
+                if !env.contains_key(name) {
+                    return Err(format!(
+                        "'set' needs a variable made with 'let', and '{name}' is not one"
+                    ));
+                }
+                let value = self.eval(expr, env)?;
+                env.insert(name.clone(), value);
+                Ok(Flow::Normal)
+            }
+            Stmt::Return(expr) => Ok(Flow::Return(self.eval(expr, env)?)),
+            Stmt::Eval(expr) => {
+                self.eval(expr, env)?;
+                Ok(Flow::Normal)
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => match self.eval(cond, env)? {
+                Value::Bool(true) => self.exec_block(then_body, env),
+                Value::Bool(false) => self.exec_block(else_body, env),
+                other => Err(format!("'if' needs a boolean, not {}", other.kind())),
+            },
+            Stmt::For { var, iter, body } => {
+                let items = match self.eval(iter, env)? {
+                    Value::List(items) => items,
+                    other => return Err(format!("'for' needs a list, not {}", other.kind())),
+                };
+                for item in items {
+                    env.insert(var.clone(), item);
+                    if let Flow::Return(value) = self.exec_block(body, env)? {
+                        return Ok(Flow::Return(value));
+                    }
+                }
+                Ok(Flow::Normal)
+            }
+        }
+    }
+
+    fn eval(&mut self, expr: &Expr, env: &BTreeMap<String, Value>) -> Result<Value, String> {
+        self.tick()?;
+        match expr {
+            Expr::Lit(value) => Ok(value.clone()),
+            Expr::Var(name) => env
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format!("'{name}' is not defined here")),
+            Expr::List(items) => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(self.eval(item, env)?);
+                }
+                Ok(Value::List(values))
+            }
+            Expr::Call(name, args) => {
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(self.eval(arg, env)?);
+                }
+                self.call_named(name, values)
+            }
+            Expr::Not(inner) => match self.eval(inner, env)? {
+                Value::Bool(flag) => Ok(Value::Bool(!flag)),
+                other => Err(format!("'not' needs a boolean, not {}", other.kind())),
+            },
+            Expr::Bin(op, left, right) => self.binary(*op, left, right, env),
+        }
+    }
+
+    fn binary(
+        &mut self,
+        op: BinOp,
+        left: &Expr,
+        right: &Expr,
+        env: &BTreeMap<String, Value>,
+    ) -> Result<Value, String> {
+        match op {
+            BinOp::And | BinOp::Or => {
+                let first = match self.eval(left, env)? {
+                    Value::Bool(flag) => flag,
+                    other => return Err(format!("'and'/'or' need booleans, not {}", other.kind())),
+                };
+                if (op == BinOp::And && !first) || (op == BinOp::Or && first) {
+                    return Ok(Value::Bool(first));
+                }
+                match self.eval(right, env)? {
+                    Value::Bool(flag) => Ok(Value::Bool(flag)),
+                    other => Err(format!("'and'/'or' need booleans, not {}", other.kind())),
+                }
+            }
+            BinOp::Eq | BinOp::Ne => {
+                let a = self.eval(left, env)?;
+                let b = self.eval(right, env)?;
+                Ok(Value::Bool((a == b) == (op == BinOp::Eq)))
+            }
+            BinOp::Add => {
+                let a = self.eval(left, env)?;
+                let b = self.eval(right, env)?;
+                match (a, b) {
+                    (Value::Int(x), Value::Int(y)) => x
+                        .checked_add(y)
+                        .map(Value::Int)
+                        .ok_or_else(|| "integer overflow".to_owned()),
+                    (a, b) => Err(format!(
+                        "'+' needs two integers, not {} and {}",
+                        a.kind(),
+                        b.kind()
+                    )),
+                }
+            }
+        }
+    }
+
+    fn call_named(&mut self, name: &str, args: Vec<Value>) -> Result<Value, String> {
+        if self.knowledge.function(name).is_some() {
+            return self.call(name, args);
+        }
+        self.builtin(name, &args)
+    }
+
+    fn builtin(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        if !BUILTINS.contains(&name) {
+            return Err(format!("'{name}' is not defined"));
+        }
+        let wrong = || format!("'{name}' was given arguments of the wrong kind or number");
+        match (name, args) {
+            ("facts", []) => Ok(Value::List(
+                self.knowledge.facts_iter().map(fact_term).collect(),
+            )),
+            ("rules", []) => Ok(Value::List(
+                self.knowledge.rules_iter().map(rule_term).collect(),
+            )),
+            ("range", [Value::Int(n)]) => {
+                if !(0..=MAX_RANGE).contains(n) {
+                    return Err(format!("range takes a size from 0 to {MAX_RANGE}"));
+                }
+                Ok(Value::List((0..*n).map(Value::Int).collect()))
+            }
+            ("len", [Value::List(items)]) => Ok(Value::Int(items.len() as i64)),
+            ("item", [Value::List(items), Value::Int(index)]) => usize::try_from(*index)
+                .ok()
+                .and_then(|index| items.get(index).cloned())
+                .ok_or_else(|| format!("item {index} is out of range")),
+            ("tail", [Value::List(items)]) => {
+                if items.is_empty() {
+                    Err("tail of an empty list".to_owned())
+                } else {
+                    Ok(Value::List(items[1..].to_vec()))
+                }
+            }
+            ("append", [Value::List(items), item]) => {
+                let mut out = items.clone();
+                out.push(item.clone());
+                Ok(Value::List(out))
+            }
+            ("concat", [Value::List(a), Value::List(b)]) => {
+                let mut out = a.clone();
+                out.extend(b.iter().cloned());
+                Ok(Value::List(out))
+            }
+            ("apply", [term, subst]) => apply_term(term, subst),
+            ("match", [pattern, term, subst]) => match_term(pattern, term, subst),
+            ("admit", [term, Value::Sym(rule), Value::List(premises)]) => {
+                self.admit_term(term, rule, premises)
+            }
+            _ => Err(wrong()),
+        }
+    }
+
+    /// The admission gate for a derived fact. Returns `admitted`, `known` (it
+    /// was already admitted), or `refused`. Every refusal is recorded once per
+    /// call, and a refusal never changes the state.
+    fn admit_term(
+        &mut self,
+        term: &Value,
+        rule: &str,
+        premises: &[Value],
+    ) -> Result<Value, String> {
+        let (pred, args) = match term_parts(term) {
+            Ok(parts) => parts,
+            Err(reason) => {
+                self.refusals += 1;
+                refuse(
+                    self.store,
+                    &self.provenance,
+                    &self.raw,
+                    &format!("rule {rule} derives a malformed term: {reason}"),
+                )?;
+                return Ok(sym("refused"));
+            }
+        };
+        let key = logic::key(&pred, &args);
+        if self.knowledge.fact(&key).is_some() {
+            return Ok(sym("known"));
+        }
+        if self.refused_keys.contains(&key) {
+            return Ok(sym("refused"));
+        }
+        match self.verify(&pred, &args, rule, premises) {
+            Ok(premise_keys) => self.record(pred, args, rule, premise_keys),
+            Err(reason) => {
+                self.refused_keys.insert(key);
+                self.refusals += 1;
+                refuse(self.store, &self.provenance, &self.raw, &reason)?;
+                Ok(sym("refused"))
+            }
+        }
+    }
+
+    /// Checks that `rule` concludes exactly `pred(args)` from exactly these
+    /// premises, which must be admitted. Returns the premise keys in order.
+    fn verify(
+        &self,
+        pred: &str,
+        args: &[String],
+        rule: &str,
+        premises: &[Value],
+    ) -> Result<Vec<String>, String> {
+        let key = logic::key(pred, args);
+        if !pred.starts_with(|c: char| c.is_ascii_lowercase())
+            || args.iter().any(|arg| is_variable_name(arg))
+        {
+            return Err(format!(
+                "{key} is not ground: a derived fact may hold only constants"
+            ));
+        }
+        if self.knowledge.is_forbidden(&key) {
+            return Err(format!("rule {rule} derives {key}, which is forbidden"));
+        }
+        let rule_def: RuleDef = self
+            .knowledge
+            .rule(rule)
+            .cloned()
+            .ok_or_else(|| format!("no rule named '{rule}' is admitted"))?;
+        if rule_def.head.pred != pred {
+            return Err(format!(
+                "rule {rule} concludes {}, not {pred}",
+                rule_def.head.pred
+            ));
+        }
+        if let Some(arity) = self.knowledge.arity_of(pred) {
+            if arity != args.len() {
+                return Err(format!(
+                    "{pred} is used with {arity} argument(s) elsewhere, not {}",
+                    args.len()
+                ));
+            }
+        }
+        if premises.len() != rule_def.body.len() {
+            return Err(format!(
+                "rule {rule} has {} premise(s), but the proof gives {}",
+                rule_def.body.len(),
+                premises.len()
+            ));
+        }
+        let mut subst = logic::match_atom(&rule_def.head, args, &Subst::new())
+            .ok_or_else(|| format!("{key} does not match the head of rule {rule}"))?;
+        let mut keys = Vec::with_capacity(premises.len());
+        for (atom, premise) in rule_def.body.iter().zip(premises) {
+            let (premise_pred, premise_args) = term_parts(premise)
+                .map_err(|reason| format!("a premise of {key} is malformed: {reason}"))?;
+            let premise_key = logic::key(&premise_pred, &premise_args);
+            if self.knowledge.fact(&premise_key).is_none() {
+                return Err(format!("premise {premise_key} of {key} is not admitted"));
+            }
+            if atom.pred != premise_pred {
+                return Err(format!(
+                    "premise {premise_key} does not match {} in rule {rule}",
+                    atom.pred
+                ));
+            }
+            subst = logic::match_atom(atom, &premise_args, &subst)
+                .ok_or_else(|| format!("premise {premise_key} does not fit rule {rule}"))?;
+            keys.push(premise_key);
+        }
+        Ok(keys)
+    }
+
+    fn record(
+        &mut self,
+        pred: String,
+        args: Vec<String>,
+        rule: &str,
+        premise_keys: Vec<String>,
+    ) -> Result<Value, String> {
+        let key = logic::key(&pred, &args);
+        let args_csv = args.join(",");
+        let premise_text = premise_keys.join(";");
+        self.store.append(&[
+            "derived",
+            pred.as_str(),
+            args_csv.as_str(),
+            rule,
+            premise_text.as_str(),
+        ])?;
+        println!("derived: {key} by rule {rule}");
+        self.knowledge.insert_fact(Fact {
+            key,
+            pred,
+            args,
+            origin: Origin::Derived {
+                rule: rule.to_owned(),
+                premises: premise_keys,
+            },
+        });
+        Ok(sym("admitted"))
+    }
+}
+
+fn sym(text: &str) -> Value {
+    Value::Sym(text.to_owned())
+}
+
+/// A term is a list of symbols: the predicate, then the arguments.
+fn term_parts(value: &Value) -> Result<(String, Vec<String>), String> {
+    let Value::List(items) = value else {
+        return Err(format!("a term is a list, not {}", value.kind()));
+    };
+    let mut symbols = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Value::Sym(text) => symbols.push(text.clone()),
+            other => return Err(format!("a term holds symbols, not {}", other.kind())),
+        }
+    }
+    let mut parts = symbols.into_iter();
+    let pred = parts
+        .next()
+        .ok_or_else(|| "a term needs a predicate".to_owned())?;
+    Ok((pred, parts.collect()))
+}
+
+/// A substitution is a list of `[variable, value]` pairs.
+fn subst_map(value: &Value) -> Result<Subst, String> {
+    let Value::List(pairs) = value else {
+        return Err(format!("a substitution is a list, not {}", value.kind()));
+    };
+    let mut out = Subst::new();
+    for pair in pairs {
+        match pair {
+            Value::List(items) => match items.as_slice() {
+                [Value::Sym(name), Value::Sym(bound)] => {
+                    out.insert(name.clone(), bound.clone());
+                }
+                _ => return Err("a substitution pair is [variable, value]".to_owned()),
+            },
+            other => {
+                return Err(format!(
+                    "a substitution pair is a list, not {}",
+                    other.kind()
+                ))
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn subst_value(subst: &Subst) -> Value {
+    Value::List(
+        subst
+            .iter()
+            .map(|(name, bound)| Value::List(vec![sym(name), sym(bound)]))
+            .collect(),
+    )
+}
+
+fn match_term(pattern: &Value, term: &Value, subst: &Value) -> Result<Value, String> {
+    let (pattern_pred, pattern_args) = term_parts(pattern)?;
+    let (term_pred, term_args) = term_parts(term)?;
+    if is_variable_name(&pattern_pred)
+        || pattern_pred != term_pred
+        || pattern_args.len() != term_args.len()
+    {
+        return Ok(Value::None);
+    }
+    if term_args.iter().any(|arg| is_variable_name(arg)) {
+        return Err("only ground terms can be matched against a pattern".to_owned());
+    }
+    let atom = Atom {
+        pred: pattern_pred,
+        args: pattern_args
+            .into_iter()
+            .map(|arg| {
+                if is_variable_name(&arg) {
+                    Arg::Var(arg)
+                } else {
+                    Arg::Const(arg)
+                }
+            })
+            .collect(),
+    };
+    let start = subst_map(subst)?;
+    Ok(match logic::match_atom(&atom, &term_args, &start) {
+        Some(extended) => subst_value(&extended),
+        None => Value::None,
+    })
+}
+
+fn apply_term(term: &Value, subst: &Value) -> Result<Value, String> {
+    let (pred, args) = term_parts(term)?;
+    let bindings = subst_map(subst)?;
+    let mut out = vec![sym(&pred)];
+    for arg in args {
+        match bindings.get(&arg) {
+            Some(bound) if is_variable_name(&arg) => out.push(sym(bound)),
+            _ => out.push(sym(&arg)),
+        }
+    }
+    Ok(Value::List(out))
+}
+
+fn fact_term(fact: &Fact) -> Value {
+    let mut out = vec![sym(&fact.pred)];
+    out.extend(fact.args.iter().map(|arg| sym(arg)));
+    Value::List(out)
+}
+
+fn atom_term(atom: &Atom) -> Value {
+    let mut out = vec![sym(&atom.pred)];
+    out.extend(arg_names(atom).iter().map(|arg| sym(arg)));
+    Value::List(out)
+}
+
+fn rule_term(rule: &RuleDef) -> Value {
+    Value::List(vec![
+        sym(&rule.name),
+        atom_term(&rule.head),
+        Value::List(rule.body.iter().map(atom_term).collect()),
+    ])
+}
+
+/// The goals of a query, as terms with their variables.
+pub fn goals_value(goals: &[Atom]) -> Value {
+    Value::List(goals.iter().map(atom_term).collect())
+}
+
+/// One answer from `answers`: a substitution and the premise keys in order.
+pub struct Answer {
+    pub subst: Subst,
+    pub premises: Vec<String>,
+}
+
+pub fn answers_from(value: &Value) -> Result<Vec<Answer>, String> {
+    let Value::List(solutions) = value else {
+        return Err(format!("answers must be a list, not {}", value.kind()));
+    };
+    let mut out = Vec::with_capacity(solutions.len());
+    for solution in solutions {
+        let Value::List(parts) = solution else {
+            return Err("an answer must be a list".to_owned());
+        };
+        let [subst, Value::List(premises)] = parts.as_slice() else {
+            return Err("an answer is [substitution, premises]".to_owned());
+        };
+        let mut keys = Vec::with_capacity(premises.len());
+        for premise in premises {
+            let (pred, args) = term_parts(premise)?;
+            keys.push(logic::key(&pred, &args));
+        }
+        out.push(Answer {
+            subst: subst_map(subst)?,
+            premises: keys,
+        });
+    }
+    Ok(out)
+}
+
+/// The outcome of `derive_rounds`: its status and the productive rounds.
+pub fn derive_outcome(value: &Value) -> Result<(String, i64), String> {
+    match value {
+        Value::List(parts) => match parts.as_slice() {
+            [Value::Sym(status), Value::Int(rounds)] => Ok((status.clone(), *rounds)),
+            _ => Err("derive_rounds must return [status, rounds]".to_owned()),
+        },
+        other => Err(format!(
+            "derive_rounds must return a list, not {}",
+            other.kind()
+        )),
+    }
+}
+
+/// The printed form of a query goal under an answer's substitution.
+pub fn answer_text(goals: &[Atom], subst: &Subst) -> Vec<String> {
+    goals
+        .iter()
+        .map(|goal| goal.ground_key(subst).unwrap_or_else(|| goal.pred.clone()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::lang::parse_function;
+    use super::*;
+
+    fn store_in(name: &str) -> Store {
+        let directory =
+            std::env::temp_dir().join(format!("eigenstate-engine-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        Store::open(&directory).expect("store opens")
+    }
+
+    fn admit_fact(knowledge: &mut Knowledge, key: &str, pred: &str, args: &[&str]) {
+        knowledge.insert_fact(Fact {
+            key: key.to_owned(),
+            pred: pred.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            origin: Origin::Given {
+                provenance: "test".to_owned(),
+            },
+        });
+    }
+
+    fn knowledge_with_transitivity() -> Knowledge {
+        let mut knowledge = Knowledge::default();
+        let parsed = logic::parse_rule("isa_transitive is_a(X, Z) if is_a(X, Y), is_a(Y, Z)")
+            .expect("rule parses");
+        knowledge.insert_rule(RuleDef {
+            name: parsed.name,
+            source: String::new(),
+            head: parsed.head,
+            body: parsed.body,
+            provenance: "test".to_owned(),
+        });
+        admit_fact(
+            &mut knowledge,
+            "is_a(copper,metal)",
+            "is_a",
+            &["copper", "metal"],
+        );
+        admit_fact(
+            &mut knowledge,
+            "is_a(metal,conductor)",
+            "is_a",
+            &["metal", "conductor"],
+        );
+        knowledge
+    }
+
+    fn triple(pred: &str, a: &str, b: &str) -> Value {
+        Value::List(vec![sym(pred), sym(a), sym(b)])
+    }
+
+    #[test]
+    fn a_valid_proof_is_admitted() {
+        let store = store_in("valid");
+        let mut knowledge = knowledge_with_transitivity();
+        let mut machine = Machine::new(&mut knowledge, &store, "test:1", "derive 1");
+        let premises = vec![
+            triple("is_a", "copper", "metal"),
+            triple("is_a", "metal", "conductor"),
+        ];
+        let outcome = machine
+            .admit_term(
+                &triple("is_a", "copper", "conductor"),
+                "isa_transitive",
+                &premises,
+            )
+            .expect("gate runs");
+        assert_eq!(outcome, sym("admitted"));
+        assert!(knowledge.fact("is_a(copper,conductor)").is_some());
+    }
+
+    #[test]
+    fn a_forged_conclusion_is_refused_and_leaves_no_trace() {
+        let store = store_in("forged");
+        let mut knowledge = knowledge_with_transitivity();
+        let mut machine = Machine::new(&mut knowledge, &store, "test:2", "derive 1");
+        // The premises support copper-conductor, not copper-gold.
+        let premises = vec![
+            triple("is_a", "copper", "metal"),
+            triple("is_a", "metal", "conductor"),
+        ];
+        let outcome = machine
+            .admit_term(
+                &triple("is_a", "copper", "gold"),
+                "isa_transitive",
+                &premises,
+            )
+            .expect("gate runs");
+        assert_eq!(outcome, sym("refused"));
+        assert_eq!(machine.refusals(), 1);
+        assert!(knowledge.fact("is_a(copper,gold)").is_none());
+    }
+
+    #[test]
+    fn premises_that_were_never_admitted_are_refused() {
+        let store = store_in("unadmitted");
+        let mut knowledge = knowledge_with_transitivity();
+        let mut machine = Machine::new(&mut knowledge, &store, "test:3", "derive 1");
+        let premises = vec![
+            triple("is_a", "copper", "glass"),
+            triple("is_a", "glass", "conductor"),
+        ];
+        let outcome = machine
+            .admit_term(
+                &triple("is_a", "copper", "conductor"),
+                "isa_transitive",
+                &premises,
+            )
+            .expect("gate runs");
+        assert_eq!(outcome, sym("refused"));
+        assert!(knowledge.fact("is_a(copper,conductor)").is_none());
+    }
+
+    #[test]
+    fn a_definition_runs_with_recursion_and_loops() {
+        let store = store_in("eval");
+        let mut knowledge = Knowledge::default();
+        let source = "def build(n)\n  let out = []\n  for i in range(n)\n    set out = append(out, i)\n  end\n  return out\nend\n";
+        let function = parse_function(source).expect("parses");
+        knowledge.insert_function("build", source.to_owned(), std::rc::Rc::new(function));
+        let mut machine = Machine::new(&mut knowledge, &store, "test:4", "");
+        let result = machine.call("build", vec![Value::Int(3)]).expect("runs");
+        assert_eq!(
+            result,
+            Value::List(vec![Value::Int(0), Value::Int(1), Value::Int(2)])
+        );
+    }
+
+    #[test]
+    fn matching_and_applying_round_trip() {
+        let pattern = Value::List(vec![sym("is_a"), sym("X"), sym("metal")]);
+        let term = triple("is_a", "copper", "metal");
+        let empty = Value::List(vec![]);
+        let subst = match_term(&pattern, &term, &empty).expect("matches");
+        assert_eq!(
+            subst,
+            Value::List(vec![Value::List(vec![sym("X"), sym("copper")])])
+        );
+        let rebuilt = apply_term(&pattern, &subst).expect("applies");
+        assert_eq!(rebuilt, term);
+        let clash = match_term(&pattern, &triple("is_a", "copper", "glass"), &empty).expect("runs");
+        assert_eq!(clash, Value::None);
+    }
+}

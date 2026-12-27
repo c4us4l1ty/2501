@@ -1,6 +1,6 @@
 # Project 2501 on Eigenstate: the substrate
 
-**Status:** S0 and S1 implemented in `eigenstate/src/mind/`. Checked locally with Rust 1.88.0 (`@rustbin`): `cargo fmt --check`, `clippy -D warnings`, and all tests. The Rust 1.83 minimum job runs only in CI. **One S1 design choice deviates from §2 and awaits owner review; see §2 and §4a.** The grammar is the contract in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md). This is not roadmap-committed beyond the Track S note in [`ROADMAP.md`](ROADMAP.md).
+**Status:** S0 and S1 implemented in `eigenstate/src/mind/`, with the S1 reasoning moved into `.es` as the owner chose. Checked locally with Rust 1.88.0 (`@rustbin`): `cargo fmt --check`, `clippy -D warnings`, and all tests. The Rust 1.83 minimum job runs only in CI. The grammar is the contract in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md). This is not roadmap-committed beyond the Track S note in [`ROADMAP.md`](ROADMAP.md).
 
 ## 1. Position
 
@@ -22,7 +22,7 @@ The repository owner delegated these, so they are recorded here and can be overt
 | Evidence discipline | Every stage has an independently derived expected result, and the tests check it. | Same falsifiability rule as the orbit-lab baseline. |
 | Language input | Controlled grammar only, measured separately. | Keeps the non-neural constraint honest. |
 | Where does reasoning live? | **In `.es` libraries.** The Rust toolchain only implements the language: parsing, evaluation, units, the gate, and the log. Rules, inference, hypothesis fitting, and procedures are `.es` code. | Owner decision (2026-12-27). Keeps 2501 an `.es` artefact rather than a Rust program with an `.es` skin. |
-| **S1 kernel split (deviation, pending review)** | The atom matcher (`logic::match_atom`), the backtracking solver (`Knowledge::solve`), and the forward-chaining round (`Knowledge::derive_round`) are Rust. The rules, facts, and the `lib/reason.es` library, and the programs that call `derive`, are `.es`. | Built this way because the solver is the soundness boundary: the gate and the proof record must not depend on interpreted code. **This is not the §2 decision above, and no owner has approved it.** The alternative is §4a's design, with the loop in `.es`, which needs lists, `def`, `for`, and `let` in the language. Decide before S2. |
+| **S1 kernel split (decided 2026-12-27)** | Rust provides only: the evaluator for the reasoning language, the builtins `facts`, `rules`, `match`, `apply`, `admit`, and list helpers, and the admission gate. The solver (`solve`), the derivation rounds (`round`, `derive_rounds`), and the query engine (`answers`) are `.es`, in `lib/reason.es`. | The owner chose this over keeping the solver in Rust. The gate re-checks every proof itself, so a faulty library can waste rounds but cannot admit a fact that does not follow from admitted premises by an admitted rule. Recorded in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md) §4 and §6. |
 
 ## 3. The core idea: admission is the epistemology
 
@@ -35,7 +35,7 @@ Most knowledge systems store whatever they are told. This substrate treats every
 5. **Provenance on everything.** Each fact and definition records its `file:line`.
 6. **Proposal is not acceptance.** Anything that generates candidates (later, the puppet master) can only propose. Only the gate admits. This is the separation of propose, evaluate, and promote required by the roadmap's M7 gate.
 
-## 4a. S1 rules and proofs (implemented; kernel split pending review)
+## 4a. S1 rules, proofs, and the reasoning language (implemented)
 
 S1 adds relations, Horn rules, forward chaining, proofs, and constraints. The grammar is in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md). This section records the design choices.
 
@@ -45,13 +45,13 @@ S1 adds relations, Horn rules, forward chaining, proofs, and constraints. The gr
 
 **Termination: a round budget.** `derive N` runs at most N rounds, where `1 <= N <= 1000`. Running out of rounds is reported as `budget exhausted`, which is an outcome and not an error. Rules are safe: every head variable appears in the body. Because no rule can introduce a new constant, the set of derivable facts is finite, so `derive` with no budget limit would also terminate. The budget is a cost bound, not a correctness requirement. The owner delegated this choice.
 
+**Reasoning in `.es`.** The solver, the rounds, and the query engine are definitions in `lib/reason.es`. The kernel supplies `facts()`, `rules()`, `match()`, `apply()`, and `admit()`, and the list helpers. This follows the design in the first draft of §4a, with two differences. The control forms are `if ... else ... end` and `for x in list ... end`, closed by `end` in line with the rest of the grammar, rather than the bracketed `then`/`do` forms first sketched. Lists and recursion are available, with a depth limit. `explain` is a Rust display of stored proofs, not a search.
+
+**Gate.** The gate verifies every proof: the rule is admitted, the conclusion matches its head, each premise is an admitted fact, and the premises fit the body in order. A refused candidate is recorded once per `derive`. The library cannot admit anything the gate does not verify. This is the soundness boundary, and it is tested with a forged conclusion.
+
 **Proofs.** Each derived fact records its rule name, the rule's file and line, and its premise keys in goal order. `explain` and `query` walk these back to given facts. Derived facts only cite premises admitted earlier, so the walk terminates.
 
-**Gate.** Every derived fact passes through the same admission path as a given fact. A forbidden conclusion is refused once per run and logged. Only admitted facts are written as `derived` records and inserted.
-
-**Modules.** `use "path"` loads a library relative to the file that names it. `lib/reason.es` holds generic rules: transitivity of `is_a` and `part_of`, and inheritance of properties along `is_a`.
-
-**Kernel split.** See the table in §2. The matcher, solver, and round are Rust. The rules and facts are `.es`. This is the one place where the implementation departs from the reasoning-in-`.es` decision. The owner has not reviewed it.
+**Modules.** `use "path"` loads a library relative to the file that names it. `lib/reason.es` holds the engine and generic rules: transitivity of `is_a` and `part_of`, and inheritance of properties along `is_a`. Definitions are logged, so a restart has the same engine.
 
 **Demonstrations.**
 - `examples/mind/chain.es`: `has_property(copper, conducts_electricity)` is not stated anywhere. It needs two library rules. It is derived in the second round, and its proof is printed.
@@ -112,14 +112,13 @@ The puppet master is S7. It is the point where the system starts to operate itse
 - That the Rust 1.83 minimum job passes until CI says so. Local checks use Rust 1.88.
 - That the `.es` syntax is stable. It is versioned in the log header and will change.
 - That any stage above S1 exists.
-- That S1 reasoning is an `.es` library in the sense of §2. The solver and round are Rust (see §2 and §4a).
+- That the `.es` reasoning language is complete or fast. It is a small interpreter, and the solver scans all facts for each goal.
 - That forbidding an atom is a negative fact. It is a constraint on the gate.
 - That the dimensional check is complete. Only mass, length, and time are modelled, and the unit table is small.
 - That this is intelligence, understanding, or consciousness. Each claim has to be earned by a stage's exit test.
 
 ## 7. Known gaps
 
-- **Kernel split.** The S1 solver and round are Rust, contrary to the §2 reasoning decision. Pending owner review.
 - **No 1.83 result locally.** No Rust 1.83 toolchain is available in the sandbox. The CI minimum job is the only check on 1.83.
 - **Constants and arguments are restricted.** Quoted text and arithmetic in atoms are not supported.
 - **Scale.** The solver is a naive nested loop over all facts. Fine for examples, and it will need indexing before any large store.

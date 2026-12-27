@@ -15,8 +15,10 @@
 //! end
 //! ```
 
+pub mod engine;
 pub mod expr;
 pub mod knowledge;
+pub mod lang;
 pub mod logic;
 pub mod store;
 pub mod units;
@@ -24,8 +26,11 @@ pub mod units;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
+use engine::{answer_text, answers_from, derive_outcome, goals_value, refuse, Machine};
 use knowledge::{Belief, Definition, Fact, Knowledge, Origin, RuleDef};
+use lang::{parse_function, strip_comment, Function, Value};
 use logic::{Arg, Atom};
 use store::Store;
 use units::{dims_text, format_number, is_unit_name, parse_magnitude, parse_unit_expr};
@@ -72,6 +77,11 @@ enum Statement {
     },
     Derive {
         budget: usize,
+    },
+    Def {
+        name: String,
+        source: String,
+        func: Function,
     },
     Forbid {
         atom: Atom,
@@ -191,12 +201,16 @@ fn run_use(
 }
 
 fn parse_program(source: &str) -> Result<Program, String> {
+    let raw_lines: Vec<&str> = source.lines().collect();
     let mut name: Option<String> = None;
     let mut lines = Vec::new();
     let mut ended = false;
-    for (index, raw_line) in source.lines().enumerate() {
+    let mut index = 0;
+    while index < raw_lines.len() {
         let number = index + 1;
-        let content = raw_line.split('#').next().unwrap_or("").trim();
+        let raw_line = raw_lines[index];
+        index += 1;
+        let content = strip_comment(raw_line).trim();
         if content.is_empty() {
             continue;
         }
@@ -218,6 +232,42 @@ fn parse_program(source: &str) -> Result<Program, String> {
                 return Err(format!("line {number}: 'end' takes no arguments"));
             }
             ended = true;
+            continue;
+        }
+        if keyword == "def" {
+            // A definition runs to its own 'end'. Blocks inside it are counted
+            // so that their 'end' lines do not close the definition early.
+            let mut block = vec![raw_line.to_owned()];
+            let mut depth = 1;
+            loop {
+                if index >= raw_lines.len() {
+                    return Err(format!("line {number}: definition is missing its 'end'"));
+                }
+                let block_line = raw_lines[index];
+                index += 1;
+                block.push(block_line.to_owned());
+                match split_keyword(strip_comment(block_line).trim()).0 {
+                    "if" | "for" => depth += 1,
+                    "end" => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let text = block.join("\n");
+            let func = parse_function(&text).map_err(|error| format!("line {number}: {error}"))?;
+            lines.push(Line {
+                number,
+                raw: content.to_owned(),
+                statement: Statement::Def {
+                    name: func.name.clone(),
+                    source: text,
+                    func,
+                },
+            });
             continue;
         }
         let statement =
@@ -640,26 +690,33 @@ fn execute(
         }
 
         Statement::Query { goals } => {
-            let solutions = knowledge.solve(goals);
-            if solutions.is_empty() {
+            // The search runs in `.es` (lib/reason.es, `answers`). Rust prints
+            // each answer and its proof from the admitted state.
+            let answers = {
+                let mut machine = Machine::new(knowledge, store, provenance, raw);
+                if !machine.has_function("answers") {
+                    return refuse(
+                        store,
+                        provenance,
+                        raw,
+                        "no query engine is admitted; use lib/reason.es",
+                    );
+                }
+                let value = machine.call("answers", vec![goals_value(goals)])?;
+                answers_from(&value)?
+            };
+            if answers.is_empty() {
                 println!("answer: none");
                 return Ok(false);
             }
             let mut printed = BTreeSet::new();
-            for solution in &solutions {
-                let answer = goals
-                    .iter()
-                    .map(|goal| {
-                        goal.ground_key(&solution.subst)
-                            .unwrap_or_else(|| goal.pred.clone())
-                    })
-                    .collect::<Vec<String>>()
-                    .join(", ");
-                if !printed.insert(answer.clone()) {
+            for answer in &answers {
+                let text = answer_text(goals, &answer.subst).join(", ");
+                if !printed.insert(text.clone()) {
                     continue;
                 }
-                println!("answer: {answer}");
-                for premise in &solution.premises {
+                println!("answer: {text}");
+                for premise in &answer.premises {
                     let mut lines = Vec::new();
                     knowledge.explain(premise, 1, &mut lines);
                     for line in lines {
@@ -670,57 +727,63 @@ fn execute(
             Ok(false)
         }
 
-        Statement::Derive { budget } => {
-            // Each round derives from the facts admitted before it. Every
-            // candidate passes the gate here: forbidden conclusions are refused
-            // (once per run), and admitted ones are logged with their proof.
-            let mut admitted_rounds = 0;
-            let mut refused_keys: BTreeSet<String> = BTreeSet::new();
-            let mut refused_any = false;
-            let mut saturated = false;
-            for _ in 0..*budget {
-                let candidates = knowledge.derive_round();
-                let mut admitted_this_round = 0;
-                for fact in candidates {
-                    let Origin::Derived { rule, premises } = &fact.origin else {
-                        continue;
-                    };
-                    if knowledge.is_forbidden(&fact.key) {
-                        if refused_keys.insert(fact.key.clone()) {
-                            let reason =
-                                format!("rule {rule} derives {}, which is forbidden", fact.key);
-                            refuse(store, provenance, raw, &reason)?;
-                            refused_any = true;
-                        }
-                        continue;
-                    }
-                    let args_csv = fact.args.join(",");
-                    let premise_text = premises.join(";");
-                    store.append(&[
-                        "derived",
-                        fact.pred.as_str(),
-                        args_csv.as_str(),
-                        rule.as_str(),
-                        premise_text.as_str(),
-                    ])?;
-                    println!("derived: {} by rule {rule}", fact.key);
-                    knowledge.insert_fact(fact);
-                    admitted_this_round += 1;
+        Statement::Def { name, source, func } => {
+            if let Some(existing) = knowledge.function_source(name) {
+                if existing == source.as_str() {
+                    println!("unchanged: def {name} already admitted");
+                    return Ok(false);
                 }
-                if admitted_this_round == 0 {
-                    saturated = true;
-                    break;
-                }
-                admitted_rounds += 1;
+                let reason = format!("def {name} already exists with different text");
+                return refuse(store, provenance, raw, &reason);
             }
-            if saturated {
-                println!("derive: saturated after {admitted_rounds} round(s) with new facts");
+            if engine::BUILTINS.contains(&name.as_str()) {
+                let reason = format!("{name} is a builtin and cannot be redefined");
+                return refuse(store, provenance, raw, &reason);
+            }
+            if knowledge.contains(name) {
+                let reason = format!("{name} is already known as a quantity");
+                return refuse(store, provenance, raw, &reason);
+            }
+            store.append(&[
+                "def",
+                name.as_str(),
+                store::escape(source).as_str(),
+                provenance,
+            ])?;
+            knowledge.insert_function(name, source.clone(), Rc::new(func.clone()));
+            println!("admitted: def {name} ({provenance})");
+            Ok(false)
+        }
+
+        Statement::Derive { budget } => {
+            // The rounds run in `.es` (lib/reason.es, `derive_rounds`). Each
+            // candidate it proposes is checked by the gate, which records any
+            // refusal once per run.
+            let (outcome, refused) = {
+                let mut machine = Machine::new(knowledge, store, provenance, raw);
+                if !machine.has_function("derive_rounds") {
+                    return refuse(
+                        store,
+                        provenance,
+                        raw,
+                        "no derivation engine is admitted; use lib/reason.es",
+                    );
+                }
+                let value = machine.call(
+                    "derive_rounds",
+                    vec![Value::Int(i64::try_from(*budget).unwrap_or(i64::MAX))],
+                )?;
+                (derive_outcome(&value)?, machine.refusals())
+            };
+            let (status, productive) = outcome;
+            if status == "saturated" {
+                println!("derive: saturated after {productive} round(s) with new facts");
             } else {
                 println!(
                     "derive: budget exhausted after {budget} round(s); run derive again to continue"
                 );
             }
-            Ok(refused_any)
+            Ok(refused > 0)
         }
 
         Statement::Forbid { atom } => {
@@ -773,12 +836,6 @@ fn execute(
         // Handled by run_file, which owns the recursion into libraries.
         Statement::Use { .. } => Ok(false),
     }
-}
-
-fn refuse(store: &Store, provenance: &str, raw: &str, reason: &str) -> Result<bool, String> {
-    store.append(&["refused", provenance, raw, reason])?;
-    println!("refused: {provenance}: {reason}");
-    Ok(true)
 }
 
 #[cfg(test)]

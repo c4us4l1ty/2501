@@ -6,8 +6,11 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use std::rc::Rc;
+
 use super::expr;
 use super::knowledge::{Belief, Definition, Fact, Knowledge, Origin, RuleDef};
+use super::lang;
 use super::logic;
 
 pub const HEADER: &str = "eigenstate-mind-log\tv0";
@@ -71,6 +74,39 @@ impl Store {
     }
 }
 
+/// Escapes a field whose text may contain newlines, so that one record stays
+/// on one line. The inverse is `unescape`.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\\' => out.push_str(r"\\"),
+            '\n' => out.push_str(r"\n"),
+            '\t' => out.push_str(r"\t"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+pub fn unescape(text: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut characters = text.chars();
+    while let Some(character) = characters.next() {
+        if character != '\\' {
+            out.push(character);
+            continue;
+        }
+        match characters.next() {
+            Some('\\') => out.push('\\'),
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            _ => return Err("malformed escape in a definition record".to_owned()),
+        }
+    }
+    Ok(out)
+}
+
 fn clean(text: &str) -> String {
     text.chars()
         .map(|character| {
@@ -109,6 +145,18 @@ fn replay_record(knowledge: &mut Knowledge, line: &str) -> Result<(), String> {
                     provenance: (*provenance).to_owned(),
                 },
             );
+            Ok(())
+        }
+        ["def", name, escaped, _provenance] => {
+            let source = unescape(escaped)?;
+            let function = lang::parse_function(&source)?;
+            if function.name != *name {
+                return Err(format!(
+                    "def record names '{name}' but its text names '{}'",
+                    function.name
+                ));
+            }
+            knowledge.insert_function(name, source, Rc::new(function));
             Ok(())
         }
         ["forbid", pred, csv, provenance] => {

@@ -1,11 +1,16 @@
 //! Admitted knowledge: dimensioned quantities, relational facts with their
-//! origins, rules, and derived definitions that are re-evaluated from the
-//! current quantities.
+//! origins, rules, `.es` definitions, and the derived quantities that are
+//! re-evaluated from the current values.
+//!
+//! This module holds state and answers questions about it. It does not search
+//! or derive. Inference is in `lib/reason.es`, and admission is in engine.rs.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use super::expr::{self, Expr};
-use super::logic::{self, Atom, Subst};
+use super::lang::Function;
+use super::logic::{Arg, Atom};
 use super::units::{format_number, parse_magnitude, parse_unit_expr, Quantity};
 
 #[derive(Clone, Debug)]
@@ -42,7 +47,7 @@ pub struct Definition {
 }
 
 /// Why a fact is believed. A given fact cites its source; a derived fact
-/// cites the rule and the premise facts that produced it.
+/// cites the rule and the premise facts that the gate checked.
 #[derive(Clone, Debug)]
 pub enum Origin {
     Given { provenance: String },
@@ -66,18 +71,13 @@ pub struct RuleDef {
     pub provenance: String,
 }
 
-/// One way a rule body matched the admitted facts.
-pub struct Solution {
-    pub subst: Subst,
-    pub premises: Vec<String>,
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct Knowledge {
     beliefs: BTreeMap<String, Belief>,
     definitions: BTreeMap<String, Definition>,
     facts: BTreeMap<String, Fact>,
     rules: BTreeMap<String, RuleDef>,
+    functions: BTreeMap<String, (String, Rc<Function>)>,
     arities: BTreeMap<String, usize>,
     forbidden: BTreeMap<String, String>,
 }
@@ -103,7 +103,7 @@ impl Knowledge {
         self.definitions.insert(name.to_owned(), definition);
     }
 
-    pub fn value_of(&self, name: &str) -> Result<Quantity, String> {
+    pub fn value_of(&self, name: &str) -> Result<crate::mind::units::Quantity, String> {
         if let Some(belief) = self.beliefs.get(name) {
             return Ok(belief.quantity);
         }
@@ -156,6 +156,11 @@ impl Knowledge {
         self.facts.get(key)
     }
 
+    /// Admitted facts in key order. Deterministic, so proofs are reproducible.
+    pub fn facts_iter(&self) -> impl Iterator<Item = &Fact> {
+        self.facts.values()
+    }
+
     pub fn arity_of(&self, pred: &str) -> Option<usize> {
         self.arities.get(pred).copied()
     }
@@ -179,6 +184,10 @@ impl Knowledge {
         self.rules.get(name)
     }
 
+    pub fn rules_iter(&self) -> impl Iterator<Item = &RuleDef> {
+        self.rules.values()
+    }
+
     pub fn insert_rule(&mut self, rule: RuleDef) {
         for atom in std::iter::once(&rule.head).chain(rule.body.iter()) {
             self.arities.insert(atom.pred.clone(), atom.args.len());
@@ -186,66 +195,17 @@ impl Knowledge {
         self.rules.insert(rule.name.clone(), rule);
     }
 
-    /// Every way the goals can be satisfied by the admitted facts, by
-    /// backtracking over facts in key order. Premises are listed in goal order.
-    pub fn solve(&self, goals: &[Atom]) -> Vec<Solution> {
-        let mut out = Vec::new();
-        self.solve_from(goals, &Subst::new(), &mut Vec::new(), &mut out);
-        out
+    /// The `.es` definition with this name, if one has been admitted.
+    pub fn function(&self, name: &str) -> Option<&Rc<Function>> {
+        self.functions.get(name).map(|(_, function)| function)
     }
 
-    fn solve_from(
-        &self,
-        goals: &[Atom],
-        subst: &Subst,
-        premises: &mut Vec<String>,
-        out: &mut Vec<Solution>,
-    ) {
-        let Some((goal, rest)) = goals.split_first() else {
-            out.push(Solution {
-                subst: subst.clone(),
-                premises: premises.clone(),
-            });
-            return;
-        };
-        for fact in self.facts.values() {
-            if fact.pred != goal.pred || fact.args.len() != goal.args.len() {
-                continue;
-            }
-            if let Some(extended) = logic::match_atom(goal, &fact.args, subst) {
-                premises.push(fact.key.clone());
-                self.solve_from(rest, &extended, premises, out);
-                premises.pop();
-            }
-        }
+    pub fn function_source(&self, name: &str) -> Option<&str> {
+        self.functions.get(name).map(|(source, _)| source.as_str())
     }
 
-    /// One forward-chaining round: every rule applied to the current facts.
-    /// Returns the new facts only; the caller admits them, so a round never
-    /// sees its own output.
-    pub fn derive_round(&self) -> Vec<Fact> {
-        let mut found: Vec<Fact> = Vec::new();
-        for rule in self.rules.values() {
-            for solution in self.solve(&rule.body) {
-                let Some(key) = rule.head.ground_key(&solution.subst) else {
-                    continue;
-                };
-                if self.facts.contains_key(&key) || found.iter().any(|fact| fact.key == key) {
-                    continue;
-                }
-                let args = key_args(&key);
-                found.push(Fact {
-                    key,
-                    pred: rule.head.pred.clone(),
-                    args,
-                    origin: Origin::Derived {
-                        rule: rule.name.clone(),
-                        premises: solution.premises,
-                    },
-                });
-            }
-        }
-        found
+    pub fn insert_function(&mut self, name: &str, source: String, function: Rc<Function>) {
+        self.functions.insert(name.to_owned(), (source, function));
     }
 
     /// The proof of a fact, indented by depth. Derived facts only cite premises
@@ -273,31 +233,24 @@ impl Knowledge {
     }
 }
 
-/// Recovers the argument list from a canonical key `pred(a,b)`.
-pub fn key_args(key: &str) -> Vec<String> {
-    match key.find('(') {
-        Some(open) => key[open + 1..key.len() - 1]
-            .split(',')
-            .map(str::to_owned)
-            .collect(),
-        None => Vec::new(),
-    }
+/// True for a variable: a name that starts with an uppercase letter.
+pub fn is_variable_name(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_uppercase())
+}
+
+/// The arguments of an atom as plain names, for building keys.
+pub fn arg_names(atom: &Atom) -> Vec<String> {
+    atom.args
+        .iter()
+        .map(|arg| match arg {
+            Arg::Const(name) | Arg::Var(name) => name.clone(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn given(key: &str, args: &[&str]) -> Fact {
-        Fact {
-            key: key.to_owned(),
-            pred: key.split('(').next().unwrap_or(key).to_owned(),
-            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-            origin: Origin::Given {
-                provenance: "test".to_owned(),
-            },
-        }
-    }
 
     #[test]
     fn derived_values_follow_revised_facts() {
@@ -369,50 +322,9 @@ mod tests {
     }
 
     #[test]
-    fn two_rules_chain_through_a_derived_fact() {
-        let mut knowledge = Knowledge::default();
-        knowledge.insert_fact(given("metal(iron)", &["iron"]));
-        knowledge.insert_fact(given("heated(iron)", &["iron"]));
-        knowledge.insert_fact(given("structural(iron)", &["iron"]));
-        let expands = logic::parse_rule("r1 expands(X) if metal(X), heated(X)").expect("parses");
-        let joints =
-            logic::parse_rule("r2 joints(X) if expands(X), structural(X)").expect("parses");
-        for rule in [expands, joints] {
-            knowledge.insert_rule(RuleDef {
-                name: rule.name,
-                source: String::new(),
-                head: rule.head,
-                body: rule.body,
-                provenance: "test".to_owned(),
-            });
-        }
-
-        let round1 = knowledge.derive_round();
-        assert_eq!(round1.len(), 1, "only expands(iron) is derivable at first");
-        for fact in round1 {
-            knowledge.insert_fact(fact);
-        }
-        let round2 = knowledge.derive_round();
-        assert_eq!(round2.len(), 1);
-        assert_eq!(round2[0].key, "joints(iron)");
-
-        for fact in round2 {
-            knowledge.insert_fact(fact);
-        }
-        let mut proof = Vec::new();
-        knowledge.explain("joints(iron)", 0, &mut proof);
-        assert_eq!(proof[0], "joints(iron): by rule r2 at test from");
-        assert!(proof
-            .iter()
-            .any(|line| line.contains("expands(iron): by rule r1 at test")));
-        assert!(proof
-            .iter()
-            .any(|line| line.contains("metal(iron): given at test")));
-    }
-
-    #[test]
-    fn keys_round_trip_their_arguments() {
-        assert_eq!(key_args("p(a,b)"), vec!["a", "b"]);
-        assert!(key_args("p").is_empty());
+    fn variables_are_uppercase_names() {
+        assert!(is_variable_name("X"));
+        assert!(!is_variable_name("copper"));
+        assert!(!is_variable_name("100"));
     }
 }

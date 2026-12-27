@@ -239,3 +239,69 @@ fn unsafe_rules_are_refused_at_admission() {
     let _ = fs::remove_file(&program);
     let _ = fs::remove_dir_all(&store);
 }
+
+#[test]
+fn definitions_are_admitted_once_and_builtins_are_protected() {
+    let store = std::env::temp_dir().join(format!("eigenstate-mind-defs-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&store);
+    let program =
+        std::env::temp_dir().join(format!("eigenstate-mind-defs-{}.es", std::process::id()));
+    fs::write(
+        &program,
+        "mind defs\n\
+         def facts()\n\
+           return []\n\
+         end\n\
+         def helper(x)\n\
+           if x == 1\n\
+             return \"one\"\n\
+           else\n\
+             return \"other\"\n\
+           end\n\
+         end\n\
+         end\n",
+    )
+    .expect("write program");
+    let run_once = |path: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_eigenstate-orbit-lab"))
+            .arg("mind")
+            .arg("--store")
+            .arg(&store)
+            .arg(path)
+            .output()
+            .expect("run eigenstate mind")
+    };
+
+    let first = run_once(&program);
+    let text = String::from_utf8_lossy(&first.stdout).into_owned();
+    assert_eq!(first.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("facts is a builtin and cannot be redefined"),
+        "{text}"
+    );
+    assert!(text.contains("admitted: def helper"), "{text}");
+
+    // Re-running restates the same definition, which is unchanged, not an error.
+    let second = run_once(&program);
+    let text = String::from_utf8_lossy(&second.stdout).into_owned();
+    assert!(
+        text.contains("unchanged: def helper already admitted"),
+        "{text}"
+    );
+
+    // A different body under the same name is refused: the history is the state.
+    fs::write(
+        &program,
+        "mind defs\ndef helper(x)\n  return \"changed\"\nend\nend\n",
+    )
+    .expect("rewrite program");
+    let third = run_once(&program);
+    let text = String::from_utf8_lossy(&third.stdout).into_owned();
+    assert!(
+        text.contains("def helper already exists with different text"),
+        "{text}"
+    );
+
+    let _ = fs::remove_file(&program);
+    let _ = fs::remove_dir_all(&store);
+}
