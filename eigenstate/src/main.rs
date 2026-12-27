@@ -4,6 +4,8 @@ use std::env;
 use std::fs;
 use std::process;
 
+mod mind;
+
 const HELICITY_REV: &str = "632b182a0567fad219fbf9fc7b7b11abfe6243ae";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1034,7 +1036,14 @@ fn run() -> Result<(), String> {
 }
 
 fn main() {
-    if let Err(error) = run() {
+    // `eigenstate mind ...` runs the knowledge substrate; any other invocation
+    // keeps the original orbit-lab behavior unchanged.
+    let result = if env::args().nth(1).as_deref() == Some("mind") {
+        mind::main_entry(env::args().skip(2).collect())
+    } else {
+        run()
+    };
+    if let Err(error) = result {
         eprintln!("eigenstate: {error}");
         process::exit(1);
     }

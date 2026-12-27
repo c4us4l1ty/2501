@@ -144,6 +144,12 @@ Eigenstate v1 is complete when all of these are true:
 
 The larger post-human vision remains a research horizon. It does not block a useful v1, and a v1 release does not imply that the horizon has been achieved.
 
+## Track S — Project 2501 substrate in `.es`
+
+**Status:** S0 written (`eigenstate mind`), not yet compiled in the authoring sandbox · **Design:** [`2501-SUBSTRATE.md`](2501-SUBSTRATE.md)
+
+Project 2501 is written in the `.es` language; Rust only implements the toolchain. The track runs alongside the Eigenstate milestones and does not change their exit gates. Its stages S0–S7 (dimensioned knowledge, rules, hypotheses, procedures, dialogue, consolidation, metacognition, and the puppet master) each require their own exit evidence before the next begins. Nothing in this track is a claim of consciousness.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work; the broader Project 2501 AI direction stays the north star, not an achieved capability.

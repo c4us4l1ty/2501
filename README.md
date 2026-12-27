@@ -8,6 +8,7 @@ Project 2501 explores a long-horizon vision for adaptive computational systems. 
 - [Eigenstate completion roadmap](docs/ROADMAP.md) — staged milestones, exit gates, and a definition of v1 completion.
 - [Helicity integration brief](docs/HELICITY-INTEGRATION.md) — a concrete contract for the goal that every player-addressable part of the world has meaningful interaction and consequence.
 - [Syntax contract v0.1](docs/SYNTAX-v0.1.md) — the current pilot parser's exact line-oriented grammar and semantics. The first proof case is a solver comparison grounded in Helicity's existing Rust orbital kernel.
+- [2501 substrate in `.es`](docs/2501-SUBSTRATE.md) — the staged plan for building Project 2501 as `.es` programs; the first stage is `eigenstate mind`.
 - [Original project vision](Brainstrom/IDEA.md) — the broader speculative research vision; it is not a specification of an implemented system.
 - [Editor support and registration status](editors/README.md) — local file associations, the `.es` collision, and the conditions for a future Linguist contribution.
 
