@@ -512,6 +512,57 @@ fn derive_runs_past_the_size_where_the_unindexed_solver_stopped() {
 }
 
 #[test]
+fn a_program_that_would_exhaust_memory_is_stopped_with_a_message() {
+    // Doubling a list 30 times needs about a billion nodes. Before the
+    // allocation budget, the process aborted on an allocation failure with no
+    // message. It must now stop with a clear error and exit code 1.
+    let store = fresh_store("memory");
+    let lib =
+        std::env::temp_dir().join(format!("eigenstate-doubling-lib-{}.es", std::process::id()));
+    fs::write(
+        &lib,
+        "mind doubling_lib\n\
+         def derive_rounds(budget)\n\
+           let out = [1]\n\
+           for i in range(30)\n\
+             set out = concat(out, out)\n\
+           end\n\
+           return [\"saturated\", len(out)]\n\
+         end\n\
+         end\n",
+    )
+    .expect("write temp library");
+    let source = format!("mind doubling\nuse \"{}\"\nderive 1\nend\n", lib.display());
+    let output = run_temp(&store, "memory", &source);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(out.contains("built more than"), "{out}");
+    assert!(!out.contains("memory allocation"), "{out}");
+}
+
+#[test]
+fn a_removed_last_record_is_refused_by_the_next_run() {
+    // The head file written by the first run still names the last record. Once
+    // that record is removed, the next run must refuse the log.
+    let store = fresh_store("tail");
+    let first = run(&store, &["examples/mind/chain.es"]);
+    assert!(first.status.success(), "{}", text(&first));
+    let log = store.join("events.log");
+    let lines: Vec<String> = fs::read_to_string(&log)
+        .expect("read log")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let mut kept = lines[..lines.len() - 1].join("\n");
+    kept.push('\n');
+    fs::write(&log, kept).expect("write log");
+    let second = run(&store, &["examples/mind/chain_restart.es"]);
+    let out = text(&second);
+    assert_eq!(second.status.code(), Some(1), "{out}");
+    assert!(out.contains("records were removed from its end"), "{out}");
+}
+
+#[test]
 fn a_hand_edited_record_breaks_the_chain_on_restart() {
     // The log is chained: each record carries a digest of itself and everything
     // before it. Editing one record must stop the load before any statement runs.

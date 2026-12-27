@@ -21,6 +21,12 @@ use super::sha256;
 pub const HEADER: &str = "eigenstate-mind-log\tv1";
 const LEGACY_HEADER_PREFIX: &str = "eigenstate-mind-log\tv0";
 const LOG_FILE: &str = "events.log";
+/// The head as of the last checked open or run. It sits beside the log, so an
+/// edit at the end of the log is caught even when the chain still verifies.
+/// Anyone who can write the store can also edit this file, so it stops
+/// accidental and partial damage, not a deliberate rewrite. `--expect-head`
+/// with a head kept elsewhere is the defence against that.
+const HEAD_FILE: &str = "events.head";
 
 /// The digest that starts the chain. It is the digest of the header line, so the
 /// header is covered too.
@@ -35,9 +41,29 @@ fn chain_digest(previous: &str, content: &str) -> String {
 }
 
 pub struct Store {
+    directory: PathBuf,
     log: PathBuf,
     /// The digest of the last record, or the genesis digest for an empty log.
     head: RefCell<String>,
+    /// True once the log has passed the chain check. Only then is the head
+    /// file written, so a damaged log never overwrites the recorded head.
+    checked: bool,
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        if !self.checked {
+            return;
+        }
+        // Written to a temporary file and renamed, so a crash cannot leave a
+        // partial head file. A failure here only leaves an older head on
+        // record, which the next check still accepts.
+        let path = self.directory.join(HEAD_FILE);
+        let temporary = self.directory.join(format!("{HEAD_FILE}.tmp"));
+        if fs::write(&temporary, format!("{}\n", self.head())).is_ok() {
+            let _ = fs::rename(&temporary, &path);
+        }
+    }
 }
 
 impl Store {
@@ -49,13 +75,16 @@ impl Store {
             fs::write(&log, format!("{HEADER}\n"))
                 .map_err(|error| format!("could not create {}: {error}", log.display()))?;
         }
-        let store = Store {
+        let mut store = Store {
+            directory: directory.to_path_buf(),
             log,
             head: RefCell::new(genesis()),
+            checked: false,
         };
         // Checking the chain here means an edited log is refused before any
         // statement runs, and it sets the head that the next append extends.
         store.read_records()?;
+        store.checked = true;
         Ok(store)
     }
 
@@ -98,6 +127,7 @@ impl Store {
         }
         let mut head = genesis();
         let mut records = Vec::new();
+        let mut digests = Vec::new();
         for (index, line) in lines.enumerate() {
             let number = index + 2;
             if line.is_empty() {
@@ -117,10 +147,31 @@ impl Store {
                 ));
             }
             records.push((number, content.to_owned()));
+            digests.push(expected.clone());
             head = expected;
         }
+        self.check_recorded_head(&digests)?;
         *self.head.borrow_mut() = head;
         Ok(records)
+    }
+
+    /// The head recorded by the last checked run must still be in the log. A
+    /// log that lost records from its end no longer contains it. A missing head
+    /// file is accepted: it is written at the next checked run.
+    fn check_recorded_head(&self, digests: &[String]) -> Result<(), String> {
+        let path = self.directory.join(HEAD_FILE);
+        let recorded = match fs::read_to_string(&path) {
+            Ok(text) => text.trim().to_owned(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+        };
+        if recorded == genesis() || digests.contains(&recorded) {
+            return Ok(());
+        }
+        Err(format!(
+            "{} does not contain the head recorded in {HEAD_FILE}: records were removed from its end, or its last record was edited",
+            self.log.display()
+        ))
     }
 
     /// Appends one record, chained to the head. Tabs and newlines inside fields
@@ -440,9 +491,9 @@ mod tests {
     }
 
     #[test]
-    fn dropping_the_last_record_is_not_detected_without_a_recorded_head() {
-        // A chain cannot see a missing tail. The defence is a head recorded
-        // outside the store, which the CLI checks with --expect-head.
+    fn dropping_the_last_record_is_refused_by_the_recorded_head() {
+        // A chain cannot see a missing tail, but the head file written by the
+        // last checked run can: the log no longer contains that head.
         let directory = fresh("truncate");
         let store = Store::open(&directory).expect("open");
         three_records(&store);
@@ -456,8 +507,59 @@ mod tests {
             kept.push('\n');
         }
         fs::write(&path, kept).expect("write");
-        let reopened = Store::open(&directory).expect("a shorter log still has a valid chain");
-        assert_ne!(reopened.head(), before, "the head shows the change");
+        let error = Store::open(&directory)
+            .err()
+            .expect("a shorter log is refused by the recorded head");
+        assert!(
+            error.contains("records were removed from its end"),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_to_string(directory.join(HEAD_FILE))
+                .expect("head file")
+                .trim(),
+            before
+        );
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_head_file_behind_the_log_is_accepted() {
+        // A run that stops after appending, before it writes the head file,
+        // leaves the file behind the log. That is not damage, so it is accepted.
+        let directory = fresh("behind");
+        let store = Store::open(&directory).expect("open");
+        store.append(&["given", "a", "b"]).expect("append");
+        let earlier = store.head();
+        store.append(&["given", "c", "d"]).expect("append");
+        drop(store);
+        fs::write(directory.join(HEAD_FILE), format!("{earlier}\n")).expect("write");
+        assert!(Store::open(&directory).is_ok());
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn deleting_the_log_tail_and_the_head_file_together_is_not_detected() {
+        // The limit that remains: whoever can write the store can also remove
+        // the head file. Only a head kept outside the store, with --expect-head,
+        // catches this.
+        let directory = fresh("truncate-both");
+        let store = Store::open(&directory).expect("open");
+        three_records(&store);
+        let path = store.log_path().to_path_buf();
+        drop(store);
+        let text = fs::read_to_string(&path).expect("read");
+        let mut kept = String::new();
+        for line in text.lines().take(text.lines().count() - 1) {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+        fs::write(&path, kept).expect("write");
+        fs::remove_file(directory.join(HEAD_FILE)).expect("remove head file");
+        assert!(
+            Store::open(&directory).is_ok(),
+            "accepted: nothing else records the head"
+        );
         let _ = fs::remove_dir_all(&directory);
     }
 

@@ -40,8 +40,27 @@ pub const BUILTINS: [&str; 15] = [
 /// Ceiling on evaluation steps for one call from a statement. A runaway
 /// definition stops here as an error rather than hanging the run.
 const FUEL: u64 = 5_000_000;
+/// Ceiling on the values one statement may build or pass, counted in nodes
+/// (every list and every atom is one node). It is a node count, not bytes,
+/// and it bounds memory as well as time. Without it, a loop such as
+/// `set out = concat(out, out)` doubled the list every step and aborted the
+/// process with an allocation failure.
+const ALLOCATION_BUDGET: u64 = 20_000_000;
 const MAX_DEPTH: usize = 64;
 const MAX_RANGE: i64 = 100_000;
+
+/// The number of nodes in a value: each list and each atom counts one.
+fn node_count(value: &Value) -> u64 {
+    let mut count = 0_u64;
+    let mut pending = vec![value];
+    while let Some(next) = pending.pop() {
+        count += 1;
+        if let Value::List(items) = next {
+            pending.extend(items.iter());
+        }
+    }
+    count
+}
 
 /// Records a refused statement or candidate and reports it.
 pub fn refuse(store: &Store, provenance: &str, raw: &str, reason: &str) -> Result<bool, String> {
@@ -65,6 +84,7 @@ pub struct Machine<'a> {
     refused_keys: BTreeSet<String>,
     refusals: usize,
     fuel: u64,
+    allocated: u64,
     depth: usize,
 }
 
@@ -83,6 +103,7 @@ impl<'a> Machine<'a> {
             refused_keys: BTreeSet::new(),
             refusals: 0,
             fuel: FUEL,
+            allocated: 0,
             depth: 0,
         }
     }
@@ -130,6 +151,18 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// Counts the nodes of a value that a call builds or passes. Stops the
+    /// call when the total would exceed ALLOCATION_BUDGET.
+    fn charge(&mut self, value: &Value) -> Result<(), String> {
+        self.allocated = self.allocated.saturating_add(node_count(value));
+        if self.allocated > ALLOCATION_BUDGET {
+            return Err(format!(
+                "the computation built more than {ALLOCATION_BUDGET} values and was stopped"
+            ));
+        }
+        Ok(())
+    }
+
     fn tick(&mut self) -> Result<(), String> {
         if self.fuel == 0 {
             return Err("the computation limit was reached".to_owned());
@@ -175,6 +208,7 @@ impl<'a> Machine<'a> {
                 if let Some(item_expr) = self_append_item(name, expr) {
                     if matches!(env.get(name), Some(Value::List(_))) {
                         let item = self.eval(item_expr, env)?;
+                        self.charge(&item)?;
                         if let Some(Value::List(items)) = env.get_mut(name) {
                             items.push(item);
                         }
@@ -228,14 +262,27 @@ impl<'a> Machine<'a> {
                 for item in items {
                     values.push(self.eval(item, env)?);
                 }
-                Ok(Value::List(values))
+                let list = Value::List(values);
+                self.charge(&list)?;
+                Ok(list)
             }
             Expr::Call(name, args) => {
+                // Arguments are counted because a call copies them. A user
+                // definition keeps them alive in its frame. A builtin's result
+                // is counted too, since it is a new list.
+                let user = self.knowledge.function(name).is_some();
                 let mut values = Vec::with_capacity(args.len());
                 for arg in args {
-                    values.push(self.eval(arg, env)?);
+                    let value = self.eval(arg, env)?;
+                    self.charge(&value)?;
+                    values.push(value);
                 }
-                self.call_named(name, values)
+                if user {
+                    return self.call_named(name, values);
+                }
+                let result = self.call_named(name, values)?;
+                self.charge(&result)?;
+                Ok(result)
             }
             Expr::Not(inner) => match self.eval(inner, env)? {
                 Value::Bool(flag) => Ok(Value::Bool(!flag)),
