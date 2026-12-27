@@ -32,6 +32,8 @@
 | 11 | A malformed program writes partial knowledge | Nothing is admitted | Programs are parsed before they run | Low | `malformed_programs_run_nothing` |
 | 12 | A new builtin lets a program reach outside the store | Not possible in the current language | Builtins list in `engine.rs`; none does I/O. A `def` cannot shadow a builtin | A future builtin must be reviewed against this page | `definitions_are_admitted_once_and_builtins_are_protected` |
 | 13 | A toolchain or dependency is compromised | Not detected | CI uses an official Rust 1.83 action and a pinned `helicity-astro` commit | Local checks use unofficial npm `@rustbin` packages, so local results are weaker than CI's | Not testable from inside the project |
+| 14 | Two runs write one store at once, so records chain to a stale head and the store stops loading | Refused: the second open reports that the store is in use | `events.lock`, created exclusively and removed on drop (`store.rs`, `acquire_lock`) | A run that is killed leaves the lock, and the store then refuses to open until a person removes it | `a_second_handle_cannot_open_a_store_in_use` |
+| 15 | A unit, definition, or claim exponent overflows, wrapping to the wrong dimensions or panicking | Refused | Checked arithmetic in `units.rs` and `fit.rs`; a given value must be finite (`knowledge.rs`) | Low | `exponents_that_overflow_are_refused_rather_than_wrapped`, `exponents_too_large_to_check_are_refused_not_wrapped`, `a_given_value_that_is_not_finite_is_refused` |
 
 ## What this model does not cover
 

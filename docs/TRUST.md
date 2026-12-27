@@ -20,6 +20,9 @@ Only Rust code can admit a fact, a law, or a definition. The `.es` library propo
 | Each record is chained to the one before it, so an edit or a deletion in the middle is refused on load | `store.rs` (`read_records`, `chain_digest`), `sha256.rs` | `an_edited_record_is_refused_with_its_line`, `a_removed_record_is_refused`, `a_hand_edited_record_breaks_the_chain_on_restart` |
 | The head recorded by the last checked run is still in the log, so records removed from the end are refused on the next run | `store.rs` (`check_recorded_head`), `events.head` | `dropping_the_last_record_is_refused_by_the_recorded_head`, `a_removed_last_record_is_refused_by_the_next_run`, `a_head_file_behind_the_log_is_accepted` |
 | A run with `--expect-head` refuses to run unless the log's head is the recorded digest | `mod.rs` (`main_entry`), `store.rs` (`head`) | `an_expected_head_detects_a_rewritten_log` |
+| Two runs cannot write one store at once: the second is refused rather than chaining records to a stale head | `store.rs` (`acquire_lock`, `events.lock`) | `a_second_handle_cannot_open_a_store_in_use` |
+| A claim whose target is also an input is refused | `fit.rs` (`check_law`) | `a_target_cannot_also_be_an_input` |
+| Unit and dimension exponents that overflow are refused, not wrapped or panicked, and a given value must be finite | `units.rs`, `knowledge.rs`, `fit.rs` | `exponents_that_overflow_are_refused_rather_than_wrapped`, `a_given_value_that_is_not_finite_is_refused`, `exponents_too_large_to_check_are_refused_not_wrapped` |
 
 ## 2. What the gate does not check
 
@@ -28,6 +31,7 @@ Only Rust code can admit a fact, a law, or a definition. The `.es` library propo
 - **True laws whose data are noisier than 1%.** These are refused. The gate allows no noise term, so the failure is to refuse a true law, not to admit a wrong one. This is accepted; see THREAT-MODEL threat 7.
 - **Completeness.** Closed-world reasoning is off. Silence is not a refutation, and a missing rule is not a proof that something is false.
 - **Log integrity against a person with file access.** The chain catches an edit or a deletion in the middle of the log. The head file catches a deleted last record. It does not catch the deletion of the last records together with the head file, or a rewrite of the whole log with recomputed digests. The chain is unkeyed, so it is not a signature. Only a log head recorded outside the store, and checked with `--expect-head`, catches those cases.
+- **A stale lock.** A run that is killed leaves `events.lock`, and the store then refuses to open until a person removes it. This trades availability for never chaining two runs to one head.
 - **Log size.** The log grows with every admitted statement and is not bounded. The allocation budget bounds the memory of one statement, not the disk used by the log. Consolidation (S5) is the planned answer.
 
 ## 3. Assumptions, and how each is tested
@@ -68,3 +72,4 @@ The kernel is the part of the system that is written in Rust. It holds the langu
 - **Replay re-checks derivations.** Replay runs the same `verify_derivation` as admission, so a hand-edited `derived` line is refused. Tests: `a_hand_edited_record_breaks_the_chain_on_restart`, `a_forged_derivation_with_a_valid_digest_fails_its_proof`.
 - **The proof check** moved from a method of the evaluator into a free function, so admission and replay share one implementation.
 - **The log is chained (format v1).** Every run prints its log head, and `--expect-head` checks it before any statement runs. v0 logs are refused. Tests: `an_edited_record_is_refused_with_its_line` and `a_removed_record_is_refused` (unit, `store.rs`); `an_expected_head_detects_a_rewritten_log` (CLI). `a_v0_log_is_refused_with_a_clear_message` covers the old format.
+- **Bug hunt.** Fixed: unit and dimension exponents that overflowed (a debug build panicked; a release build wrapped to wrong dimensions, for example `kg^2147483647*kg`); a given value whose scale overflowed to infinity or NaN was stored; a claim whose target was also an input was admitted as a tautology; two runs on one store could chain records to the same head and make the store refuse to load; an incomplete last line gave an unclear message. Each fix has a test in the table in section 1.

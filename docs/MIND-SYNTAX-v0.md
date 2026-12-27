@@ -58,7 +58,9 @@ Expressions contain names, dimensionless numbers, `+ - * /`, parentheses, and in
 3. At least three observations measure all of its variables. Two cannot test a law, since one agreement can be a coincidence.
 4. Every such observation agrees within 1%, a tolerance fixed by the kernel.
 
-The exponents are integers from -2 to 2. A law's identity is its target, inputs, and exponents. A claim for the same exponents is the same law if its constant agrees with the admitted constant within 1% and it also passes checks 1 to 4 on the observations. The admitted constant is kept, and the run reports `unchanged`. Any other constant for the same exponents is refused.
+A target that is also one of its inputs is refused, since a constant of one holds for every observation without any test.
+
+The fit searches exponents from -2 to 2. A `claim` may state any integer exponent that fits in 32 bits, and the same checks apply to it. A law's identity is its target, inputs, and exponents. A claim for the same exponents is the same law if its constant agrees with the admitted constant within 1% and it also passes checks 1 to 4 on the observations. The admitted constant is kept, and the run reports `unchanged`. Any other constant for the same exponents is refused.
 
 **Observations are data.** An observation that is well formed is always admitted. It may contradict a law. A new observation that falsifies a usable law marks that law `contradicted`, and the marking is recorded. A contradicted law stays on record, is not usable, and cannot be admitted again. An observation id is never revised: a repeat with the same values is `unchanged`, and a different one is refused.
 
@@ -154,7 +156,7 @@ A statement is admitted, or it is refused with a reason. Admitted statements are
 
 Re-stating an admitted fact, rule, forbid, definition, or observation is reported as `unchanged`. It is not an error. A `claim` or `observe` that is refused exits 1. A `fit` that finds no admissible law exits 0, because the answer is valid.
 
-A statement that exceeds a resource limit stops with an error and exits 1. The limits are 5,000,000 evaluation steps and call depth 64 per statement, `range` up to 100,000, at most 1000 derive rounds, and 20,000,000 list nodes built or passed per statement. The list budget stops a program that would otherwise exhaust memory, which before it aborted the process.
+A statement that exceeds a resource limit stops with an error and exits 1. The limits are 5,000,000 evaluation steps and call depth 64 per statement, `range` up to 100,000, at most 1000 derive rounds, and 20,000,000 list nodes built or passed per statement. The list budget stops a program that would otherwise exhaust memory, which before it aborted the process. Unit and dimension exponents that overflow the 32-bit range are refused. A given value must be finite, so `0 km^2147483647` is refused.
 
 ## 6. The admission gate
 
@@ -183,6 +185,10 @@ The same six checks run on every `derived` record when the log is replayed. A re
 So the last digest covers every record and the header. On load, each record's digest is recomputed and compared. A mismatch stops the load with the line number.
 
 **Head file.** Each checked run also writes `<store>/events.head`, the head as of that run, by writing a temporary file and renaming it. On the next open, the log must still contain the recorded head. If it does not, the load stops, because records were removed from the end or the last record was edited. A missing head file is accepted, and a head file that is behind the log is accepted, as after a run that stopped before it wrote the file. The head file is only as safe as the store: whoever can edit the store can remove it. The chain is public and unkeyed, so anyone can recompute it. A rewrite of the whole log therefore passes the chain check. To catch one, use the **log head**: every run prints `log head: <digest>` at its end, and `eigenstate mind --expect-head <digest> ...` refuses to run unless the log's head is that digest. Record the head outside the store. Recording the head outside the store is the only defence against a full rewrite. A v0 log, with no chain, is refused; start a new `--store` directory.
+
+**Lock.** A run creates `<store>/events.lock` when it opens the store and removes it when it finishes. A second run that finds the lock refuses to open the store, because two runs would chain records to the same head. A run that was killed leaves the lock behind, and the next run says so. Delete `events.lock` by hand once no run is active.
+
+**Incomplete last line.** A line with no hash is refused, and the message gives its number. If an interrupted write cut the last line short, delete that line: a record is reported as admitted only after it is written in full.
 
 | Record | Fields | Replayed |
 | --- | --- | --- |
