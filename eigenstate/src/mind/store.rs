@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 
 use std::rc::Rc;
 
+use super::engine::verify_derivation;
 use super::expr;
 use super::fit::{check_law, law_key, Law, Observation};
 use super::knowledge::{Belief, Definition, Fact, Knowledge, Origin, RuleDef};
-use super::lang;
+use super::lang::{self, Value};
 use super::logic;
 
 pub const HEADER: &str = "eigenstate-mind-log\tv0";
@@ -260,6 +261,22 @@ fn replay_record(knowledge: &mut Knowledge, line: &str) -> Result<(), String> {
             if knowledge.is_forbidden(&key) {
                 return Err(format!("{key} was derived after it was forbidden"));
             }
+            // A derived record is checked by the same proof check as admission.
+            // Its premises must already be in the log, and the rule must conclude
+            // exactly this fact from them. A hand-edited log cannot add a fact
+            // that admission would have refused.
+            let mut proof = Vec::new();
+            for premise_key in premises.split(';') {
+                let fact = knowledge.fact(premise_key).ok_or_else(|| {
+                    format!("{key} cites premise {premise_key}, which is not admitted")
+                })?;
+                let mut term = vec![Value::Sym(fact.pred.clone())];
+                term.extend(fact.args.iter().map(|arg| Value::Sym(arg.clone())));
+                proof.push(Value::List(term));
+            }
+            verify_derivation(knowledge, pred, &args, rule, &proof).map_err(|reason| {
+                format!("recorded derivation of {key} fails its proof: {reason}")
+            })?;
             knowledge.insert_fact(Fact {
                 key,
                 pred: (*pred).to_owned(),

@@ -763,7 +763,9 @@ fn execute(
                 let evidence = law.evidence.join(", ");
                 match &law.contradicted {
                     None => println!(
-                        "law {key}: {description} (usable; evidence: {evidence}; from {})",
+                        "law {key}: {description} (usable; evidence: {evidence}; basis: tested within {:.0}% on {} observation(s); from {})",
+                        fit::TOLERANCE * 100.0,
+                        law.evidence.len(),
                         law.provenance
                     ),
                     Some(observation) => println!(
@@ -860,8 +862,10 @@ fn execute(
                     knowledge.render(&definition.expr)
                 );
                 println!("defined at: {}", definition.provenance);
+                println!("basis: computed from its inputs; dimensions checked");
             } else if let Some(belief) = knowledge.belief(name) {
                 println!("given at: {}", belief.provenance);
+                println!("basis: assumed (given; nothing checks it against other statements)");
             }
             Ok(false)
         }
@@ -997,6 +1001,19 @@ fn execute(
                     for line in lines {
                         println!("{line}");
                     }
+                }
+                // The answer is proved when any matched fact was derived by a rule.
+                // Otherwise it is one of the given facts.
+                let proved = answer.premises.iter().any(|premise| {
+                    matches!(
+                        knowledge.fact(premise).map(|fact| &fact.origin),
+                        Some(knowledge::Origin::Derived { .. })
+                    )
+                });
+                if proved {
+                    println!("basis: proved by rules from given facts");
+                } else {
+                    println!("basis: assumed (a given fact)");
                 }
             }
             Ok(false)

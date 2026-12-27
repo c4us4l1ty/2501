@@ -407,7 +407,7 @@ impl<'a> Machine<'a> {
         if self.refused_keys.contains(&key) {
             return Ok(sym("refused"));
         }
-        match self.verify(&pred, &args, rule, premises) {
+        match verify_derivation(self.knowledge, &pred, &args, rule, premises) {
             Ok(premise_keys) => self.record(pred, args, rule, premise_keys),
             Err(reason) => {
                 self.refused_keys.insert(key);
@@ -416,75 +416,6 @@ impl<'a> Machine<'a> {
                 Ok(sym("refused"))
             }
         }
-    }
-
-    /// Checks that `rule` concludes exactly `pred(args)` from exactly these
-    /// premises, which must be admitted. Returns the premise keys in order.
-    fn verify(
-        &self,
-        pred: &str,
-        args: &[String],
-        rule: &str,
-        premises: &[Value],
-    ) -> Result<Vec<String>, String> {
-        let key = logic::key(pred, args);
-        if !pred.starts_with(|c: char| c.is_ascii_lowercase())
-            || args.iter().any(|arg| is_variable_name(arg))
-        {
-            return Err(format!(
-                "{key} is not ground: a derived fact may hold only constants"
-            ));
-        }
-        if self.knowledge.is_forbidden(&key) {
-            return Err(format!("rule {rule} derives {key}, which is forbidden"));
-        }
-        let rule_def: RuleDef = self
-            .knowledge
-            .rule(rule)
-            .cloned()
-            .ok_or_else(|| format!("no rule named '{rule}' is admitted"))?;
-        if rule_def.head.pred != pred {
-            return Err(format!(
-                "rule {rule} concludes {}, not {pred}",
-                rule_def.head.pred
-            ));
-        }
-        if let Some(arity) = self.knowledge.arity_of(pred) {
-            if arity != args.len() {
-                return Err(format!(
-                    "{pred} is used with {arity} argument(s) elsewhere, not {}",
-                    args.len()
-                ));
-            }
-        }
-        if premises.len() != rule_def.body.len() {
-            return Err(format!(
-                "rule {rule} has {} premise(s), but the proof gives {}",
-                rule_def.body.len(),
-                premises.len()
-            ));
-        }
-        let mut subst = logic::match_atom(&rule_def.head, args, &Subst::new())
-            .ok_or_else(|| format!("{key} does not match the head of rule {rule}"))?;
-        let mut keys = Vec::with_capacity(premises.len());
-        for (atom, premise) in rule_def.body.iter().zip(premises) {
-            let (premise_pred, premise_args) = term_parts(premise)
-                .map_err(|reason| format!("a premise of {key} is malformed: {reason}"))?;
-            let premise_key = logic::key(&premise_pred, &premise_args);
-            if self.knowledge.fact(&premise_key).is_none() {
-                return Err(format!("premise {premise_key} of {key} is not admitted"));
-            }
-            if atom.pred != premise_pred {
-                return Err(format!(
-                    "premise {premise_key} does not match {} in rule {rule}",
-                    atom.pred
-                ));
-            }
-            subst = logic::match_atom(atom, &premise_args, &subst)
-                .ok_or_else(|| format!("premise {premise_key} does not fit rule {rule}"))?;
-            keys.push(premise_key);
-        }
-        Ok(keys)
     }
 
     fn refuse_candidate(&mut self, reason: &str) -> Result<Value, String> {
@@ -670,6 +601,78 @@ fn symbols(values: &[Value]) -> Result<Vec<String>, String> {
 }
 
 /// A term is a list of symbols: the predicate, then the arguments.
+/// Checks that `rule` concludes exactly `pred(args)` from exactly these
+/// premises, which must be admitted. Returns the premise keys in order.
+///
+/// This is the one proof check. Admission calls it on each candidate, and log
+/// replay calls it on each recorded derivation, so a log cannot hold a fact that
+/// admission would have refused.
+pub fn verify_derivation(
+    knowledge: &Knowledge,
+    pred: &str,
+    args: &[String],
+    rule: &str,
+    premises: &[Value],
+) -> Result<Vec<String>, String> {
+    let key = logic::key(pred, args);
+    if !pred.starts_with(|c: char| c.is_ascii_lowercase())
+        || args.iter().any(|arg| is_variable_name(arg))
+    {
+        return Err(format!(
+            "{key} is not ground: a derived fact may hold only constants"
+        ));
+    }
+    if knowledge.is_forbidden(&key) {
+        return Err(format!("rule {rule} derives {key}, which is forbidden"));
+    }
+    let rule_def: RuleDef = knowledge
+        .rule(rule)
+        .cloned()
+        .ok_or_else(|| format!("no rule named '{rule}' is admitted"))?;
+    if rule_def.head.pred != pred {
+        return Err(format!(
+            "rule {rule} concludes {}, not {pred}",
+            rule_def.head.pred
+        ));
+    }
+    if let Some(arity) = knowledge.arity_of(pred) {
+        if arity != args.len() {
+            return Err(format!(
+                "{pred} is used with {arity} argument(s) elsewhere, not {}",
+                args.len()
+            ));
+        }
+    }
+    if premises.len() != rule_def.body.len() {
+        return Err(format!(
+            "rule {rule} has {} premise(s), but the proof gives {}",
+            rule_def.body.len(),
+            premises.len()
+        ));
+    }
+    let mut subst = logic::match_atom(&rule_def.head, args, &Subst::new())
+        .ok_or_else(|| format!("{key} does not match the head of rule {rule}"))?;
+    let mut keys = Vec::with_capacity(premises.len());
+    for (atom, premise) in rule_def.body.iter().zip(premises) {
+        let (premise_pred, premise_args) = term_parts(premise)
+            .map_err(|reason| format!("a premise of {key} is malformed: {reason}"))?;
+        let premise_key = logic::key(&premise_pred, &premise_args);
+        if knowledge.fact(&premise_key).is_none() {
+            return Err(format!("premise {premise_key} of {key} is not admitted"));
+        }
+        if atom.pred != premise_pred {
+            return Err(format!(
+                "premise {premise_key} does not match {} in rule {rule}",
+                atom.pred
+            ));
+        }
+        subst = logic::match_atom(atom, &premise_args, &subst)
+            .ok_or_else(|| format!("premise {premise_key} does not fit rule {rule}"))?;
+        keys.push(premise_key);
+    }
+    Ok(keys)
+}
+
 fn term_parts(value: &Value) -> Result<(String, Vec<String>), String> {
     let Value::List(items) = value else {
         return Err(format!("a term is a list, not {}", value.kind()));

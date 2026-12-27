@@ -496,3 +496,29 @@ fn derive_runs_past_the_size_where_the_unindexed_solver_stopped() {
     );
     assert!(out.contains("derive: saturated"), "{out}");
 }
+
+#[test]
+fn a_hand_edited_derivation_is_refused_on_restart() {
+    // The log is the record of what was admitted. A derived line that the proof
+    // check would refuse must not load, or a hand edit could add a fact with no
+    // proof behind it.
+    use std::io::Write;
+    let store = fresh_store("tamper");
+    let first = run(&store, &["examples/mind/chain.es"]);
+    assert!(first.status.success(), "{}", text(&first));
+    let mut log = fs::OpenOptions::new()
+        .append(true)
+        .open(store.join("events.log"))
+        .expect("open log");
+    log.write_all(
+        b"derived\tis_a\tcopper,gold\tisa_transitive\tis_a(copper,metal);is_a(metal,conductor)\n",
+    )
+    .expect("append forged record");
+    drop(log);
+    let restart = run(&store, &["examples/mind/chain_restart.es"]);
+    let out = text(&restart);
+    assert_eq!(restart.status.code(), Some(1), "{out}");
+    assert!(out.contains("fails its proof"), "{out}");
+    assert!(!out.contains("answer:"), "{out}");
+    let _ = fs::remove_dir_all(&store);
+}
