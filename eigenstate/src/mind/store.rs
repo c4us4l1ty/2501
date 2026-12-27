@@ -33,6 +33,30 @@ const HEAD_FILE: &str = "events.head";
 /// the file is removed by hand once no run is active.
 const LOCK_FILE: &str = "events.lock";
 
+/// Why the store could not be locked. An existing lock names a run that is
+/// active, or one that stopped. Any other failure is reported as it is.
+fn lock_refusal(directory: &Path, path: &Path, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::AlreadyExists {
+        format!(
+            "the store {} is in use by another run, or an earlier run stopped before it finished. If no run is active, delete {} and run again",
+            directory.display(),
+            path.display()
+        )
+    } else {
+        format!("could not lock {}: {error}", path.display())
+    }
+}
+
+/// Why a line has no hash. A last line cut short by an interrupted write looks
+/// like this, and the message says it can be removed, since a record is only
+/// reported as admitted once it is written in full.
+fn no_hash_refusal(log: &Path, number: usize) -> String {
+    format!(
+        "{} line {number}: record has no hash. If this is the last line and an interrupted write cut it short, delete it: an incomplete record was never reported as admitted. Any other change to the log is an edit",
+        log.display()
+    )
+}
+
 /// The digest that starts the chain. It is the digest of the header line, so the
 /// header is covered too.
 fn genesis() -> String {
@@ -99,12 +123,7 @@ impl Store {
                 self.locked = true;
                 Ok(())
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
-                "the store {} is in use by another run, or an earlier run stopped before it finished. If no run is active, delete {} and run again",
-                self.directory.display(),
-                path.display()
-            )),
-            Err(error) => Err(format!("could not lock {}: {error}", path.display())),
+            Err(error) => Err(lock_refusal(&self.directory, &path, &error)),
         }
     }
 
@@ -167,12 +186,7 @@ impl Store {
             let (content, digest) = line
                 .rsplit_once('\t')
                 .and_then(|(content, digest)| digest.strip_prefix('#').map(|d| (content, d)))
-                .ok_or_else(|| {
-                    format!(
-                        "{} line {number}: record has no hash. If this is the last line and an interrupted write cut it short, delete it: an incomplete record was never reported as admitted. Any other change to the log is an edit",
-                        self.log.display()
-                    )
-                })?;
+                .ok_or_else(|| no_hash_refusal(&self.log, number))?;
             let expected = chain_digest(&head, content);
             if digest != expected {
                 return Err(format!(
