@@ -17,9 +17,8 @@ pub struct Store {
 
 impl Store {
     pub fn open(directory: &Path) -> Result<Store, String> {
-        fs::create_dir_all(directory).map_err(|error| {
-            format!("could not create store {}: {error}", directory.display())
-        })?;
+        fs::create_dir_all(directory)
+            .map_err(|error| format!("could not create store {}: {error}", directory.display()))?;
         let log = directory.join(LOG_FILE);
         if !log.exists() {
             fs::write(&log, format!("{HEADER}\n"))
@@ -37,10 +36,7 @@ impl Store {
             .map_err(|error| format!("could not read {}: {error}", self.log.display()))?;
         let mut lines = text.lines();
         if lines.next() != Some(HEADER) {
-            return Err(format!(
-                "{} has an unrecognized header",
-                self.log.display()
-            ));
+            return Err(format!("{} has an unrecognized header", self.log.display()));
         }
         let mut knowledge = Knowledge::default();
         for (index, line) in lines.enumerate() {
@@ -48,9 +44,8 @@ impl Store {
             if line.is_empty() {
                 continue;
             }
-            replay_record(&mut knowledge, line).map_err(|error| {
-                format!("{} line {number}: {error}", self.log.display())
-            })?;
+            replay_record(&mut knowledge, line)
+                .map_err(|error| format!("{} line {number}: {error}", self.log.display()))?;
         }
         knowledge.check_consistency()?;
         Ok(knowledge)
@@ -61,7 +56,7 @@ impl Store {
     pub fn append(&self, fields: &[&str]) -> Result<(), String> {
         let mut record = fields
             .iter()
-            .map(|field| clean(*field))
+            .map(|field| clean(field))
             .collect::<Vec<String>>()
             .join("\t");
         record.push('\n');
@@ -89,8 +84,7 @@ fn clean(text: &str) -> String {
 fn replay_record(knowledge: &mut Knowledge, line: &str) -> Result<(), String> {
     let fields: Vec<&str> = line.split('\t').collect();
     match fields.as_slice() {
-        ["given", name, number, unit, provenance]
-        | ["revise", name, number, unit, provenance] => {
+        ["given", name, number, unit, provenance] | ["revise", name, number, unit, provenance] => {
             let belief = Belief::from_text(number, unit, provenance)?;
             knowledge.set_belief(name, belief);
             Ok(())

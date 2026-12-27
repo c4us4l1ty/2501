@@ -147,9 +147,7 @@ impl Parser {
             return Ok(base);
         }
         let exponent = match self.tokens.get(self.position) {
-            Some(Token::Number(value))
-                if value.fract() == 0.0 && (0.0..=12.0).contains(value) =>
-            {
+            Some(Token::Number(value)) if value.fract() == 0.0 && (0.0..=12.0).contains(value) => {
                 *value as i32
             }
             _ => return Err("an exponent must be an integer from 0 to 12".to_owned()),
@@ -195,10 +193,7 @@ pub fn parse(text: &str) -> Result<Expr, String> {
     };
     let expression = parser.expression()?;
     if parser.position != parser.tokens.len() {
-        return Err(format!(
-            "unexpected input after token {}",
-            parser.position
-        ));
+        return Err(format!("unexpected input after token {}", parser.position));
     }
     Ok(expression)
 }

@@ -1,6 +1,6 @@
 # Project 2501 on Eigenstate: the substrate
 
-**Status:** v0 substrate written in `eigenstate/src/mind/` · not yet compiled or run in the authoring sandbox (no Rust toolchain was reachable) · CI is the first compile · **not roadmap-committed beyond the Track S note in [`ROADMAP.md`](ROADMAP.md)**
+**Status:** v0 substrate in `eigenstate/src/mind/` · compiled and tested with Rust 1.88.0 (the `@rustbin` toolchain): `cargo fmt --check`, `clippy -D warnings`, all tests, and every CI step except the Rust 1.83 minimum job, which has no toolchain available here · **not roadmap-committed beyond the Track S note in [`ROADMAP.md`](ROADMAP.md)**
 
 ## 1. Position
 
@@ -21,6 +21,7 @@ The repository owner delegated these, so they are recorded here and can be overt
 | Neural material in `Brainstrom/IDEA.md` | Kept as the historical record. It is not the substrate. The file is not edited. | Changing the original vision is the owner's call. |
 | Evidence discipline | Every stage has an independently derived expected result, and the tests check it. | Same falsifiability rule as the orbit-lab baseline. |
 | Language input | Controlled grammar only, measured separately. | Keeps the non-neural constraint honest. |
+| Where does reasoning live? | **In `.es` libraries.** The Rust toolchain only implements the language: parsing, evaluation, units, the gate, and the log. Rules, inference, hypothesis fitting, and procedures are `.es` code. | Owner decision (2026-12-27). Keeps 2501 an `.es` artefact rather than a Rust program with an `.es` skin. |
 
 ## 3. The core idea: admission is the epistemology
 
@@ -32,6 +33,24 @@ Most knowledge systems store whatever they are told. This substrate treats every
 4. **Revision is lineage, not overwrite.** The state is `replay(log)`. A later `revise` adds a record and keeps the earlier one. A restart replays the same log and gets the same state. Identity here means the admitted history together with the gate that admitted it.
 5. **Provenance on everything.** Each fact and definition records its `file:line`.
 6. **Proposal is not acceptance.** Anything that generates candidates (later, the puppet master) can only propose. Only the gate admits. This is the separation of propose, evaluate, and promote required by the roadmap's M7 gate.
+
+## 4a. The S1 language core (proposed, not implemented)
+
+S1 needs reasoning written in `.es`, so the language must grow beyond straight-line statements. The Rust kernel gains only what a library cannot provide for itself:
+
+- **Relations.** `fact metal(copper)` admits a predicate fact through the same gate as a quantity. Arguments are names, numbers, or quoted text.
+- **Rules.** `rule expands(X) if metal(X) and heated(X)` is stored as data. The kernel checks that every variable in the head appears in the body.
+- **Control.** `def name(params) ... end`, `let`, `if ... then ... else ... end`, `for x in list do ... end`, and list literals. Recursion is allowed under a depth limit.
+- **Primitives.** `facts()`, `rules()`, `match(pattern, term)`, and `admit(term, proof)`. `admit` is the only way a derived fact enters the state, so every derivation passes the gate.
+- **Proofs.** Each derived fact stores its rule name and premise identifiers. `explain` walks them back to given facts.
+
+The forward-chaining engine itself is `lib/reason.es`: a `def` that loops over rules until no new fact is admitted. Nothing about inference is built into Rust.
+
+Open choices for approval before implementation:
+
+1. **Syntax.** A line-oriented `end`-terminated form, as now (recommended, consistent with v0), or a bracketed form.
+2. **Negative facts.** Whether `not metal(glass)` is admitted as a closed-world assumption or only as an explicit refusal record. Recommended: explicit records only, so no conclusion relies on silence.
+3. **Termination.** A fixed budget of derivation steps, with `budget exhausted` as a reported outcome (recommended), rather than an unbounded search.
 
 ## 4. Language v0 (implemented)
 
@@ -53,7 +72,7 @@ end
 | `define n = <expression>` | `n` is new, every name it uses is known, and it evaluates to a finite value with consistent dimensions | Unknown name, dimension mismatch, division by zero, or `n` already known |
 | `ask n [: <unit>]` | `n` can be evaluated, and the requested unit (if any) has matching dimensions | Unknown name or dimension mismatch |
 
-Re-admitting an identical value or definition is reported as `unchanged`. It is not an error, so programs are re-runnable.
+Re-admitting an identical value or definition is reported as `unchanged`, so re-running a program that only restates admitted facts is harmless. A program that restates a fact with a *different* value is refused on every run after the history has moved on, because the admitted state is the history, not the file.
 
 Units are a small table: `kg g m km s min N J W`. Unit expressions use `*`, `/`, and integer `^`, for example `m/s^2`.
 
