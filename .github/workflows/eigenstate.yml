@@ -28,6 +28,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: eigenstate -> target
+      - name: TEMP capture format diff
+        run: cargo fmt -- --check > fmt-diff.txt 2>&1 || true
+      - name: TEMP upload format diff
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fmt-diff
+          path: eigenstate/fmt-diff.txt
       - name: Format
         run: cargo fmt -- --check
       - name: Clippy
