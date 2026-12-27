@@ -717,7 +717,7 @@ fn execute(
                 let names =
                     Value::List(inputs.iter().map(|name| Value::Sym(name.clone())).collect());
                 let value = machine.call("fit_laws", vec![Value::Sym(target.clone()), names])?;
-                let accepted = match value {
+                match value {
                     Value::Int(count) => count,
                     other => {
                         return Err(format!(
@@ -725,8 +725,7 @@ fn execute(
                             other.kind()
                         ))
                     }
-                };
-                accepted
+                }
             };
             // Refused candidates are the search's negative knowledge, not errors,
             // so a fit never makes the run exit 1.
