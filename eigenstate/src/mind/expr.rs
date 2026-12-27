@@ -221,17 +221,17 @@ pub fn evaluate(expression: &Expr, knowledge: &Knowledge) -> Result<Quantity, St
             match op {
                 Op::Add => left.plus(right),
                 Op::Sub => left.minus(right),
-                Op::Mul => Ok(left.times(right)),
+                Op::Mul => left.times(right),
                 Op::Div => {
                     if right.si == 0.0 {
                         Err("division by zero".to_owned())
                     } else {
-                        Ok(left.over(right))
+                        left.over(right)
                     }
                 }
             }
         }
-        Expr::Power { base, exponent } => Ok(evaluate(base, knowledge)?.powi(*exponent)),
+        Expr::Power { base, exponent } => evaluate(base, knowledge)?.powi(*exponent),
     }
 }
 

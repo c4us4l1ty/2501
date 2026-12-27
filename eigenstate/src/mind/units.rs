@@ -12,17 +12,33 @@ pub struct Dims(pub [i32; 3]);
 impl Dims {
     pub const NONE: Dims = Dims([0, 0, 0]);
 
-    pub fn times(self, other: Dims) -> Dims {
-        Dims(std::array::from_fn(|index| self.0[index] + other.0[index]))
+    /// The dimensions of a product, or None if a component would overflow. An
+    /// overflow is refused rather than wrapped, since a wrapped exponent can
+    /// match the wrong dimensions.
+    pub fn times(self, other: Dims) -> Option<Dims> {
+        let mut out = [0; 3];
+        for (index, slot) in out.iter_mut().enumerate() {
+            *slot = self.0[index].checked_add(other.0[index])?;
+        }
+        Some(Dims(out))
     }
 
-    pub fn scaled(self, power: i32) -> Dims {
-        Dims(std::array::from_fn(|index| self.0[index] * power))
+    pub fn scaled(self, power: i32) -> Option<Dims> {
+        let mut out = [0; 3];
+        for (index, slot) in out.iter_mut().enumerate() {
+            *slot = self.0[index].checked_mul(power)?;
+        }
+        Some(Dims(out))
     }
 
-    pub fn over(self, other: Dims) -> Dims {
-        self.times(other.scaled(-1))
+    pub fn over(self, other: Dims) -> Option<Dims> {
+        self.times(other.scaled(-1)?)
     }
+}
+
+/// The refusal for arithmetic on exponents too large to represent.
+pub fn too_large() -> String {
+    "the units are too large to combine".to_owned()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,16 +52,19 @@ impl Quantity {
         Quantity { si, dims }
     }
 
-    pub fn times(self, other: Quantity) -> Quantity {
-        Quantity::new(self.si * other.si, self.dims.times(other.dims))
+    pub fn times(self, other: Quantity) -> Result<Quantity, String> {
+        let dims = self.dims.times(other.dims).ok_or_else(too_large)?;
+        Ok(Quantity::new(self.si * other.si, dims))
     }
 
-    pub fn over(self, other: Quantity) -> Quantity {
-        Quantity::new(self.si / other.si, self.dims.over(other.dims))
+    pub fn over(self, other: Quantity) -> Result<Quantity, String> {
+        let dims = self.dims.over(other.dims).ok_or_else(too_large)?;
+        Ok(Quantity::new(self.si / other.si, dims))
     }
 
-    pub fn powi(self, exponent: i32) -> Quantity {
-        Quantity::new(self.si.powi(exponent), self.dims.scaled(exponent))
+    pub fn powi(self, exponent: i32) -> Result<Quantity, String> {
+        let dims = self.dims.scaled(exponent).ok_or_else(too_large)?;
+        Ok(Quantity::new(self.si.powi(exponent), dims))
     }
 
     pub fn plus(self, other: Quantity) -> Result<Quantity, String> {
@@ -137,9 +156,10 @@ fn apply_term(term: &str, sign: i32, scale: &mut f64, dims: &mut Dims) -> Result
     };
     let (unit_scale, unit_dims) =
         unit_entry(name).ok_or_else(|| format!("unknown unit '{name}'"))?;
-    let power = sign * exponent;
+    let power = sign.checked_mul(exponent).ok_or_else(too_large)?;
     *scale *= unit_scale.powi(power);
-    *dims = dims.times(unit_dims.scaled(power));
+    let factor = unit_dims.scaled(power).ok_or_else(too_large)?;
+    *dims = dims.times(factor).ok_or_else(too_large)?;
     Ok(())
 }
 
@@ -252,5 +272,15 @@ mod tests {
         assert_eq!(dims_text(Dims([0, 1, -2])), "m/s^2");
         assert_eq!(dims_text(Dims([1, 1, -2])), "kg*m/s^2");
         assert_eq!(dims_text(Dims::NONE), "dimensionless");
+    }
+
+    #[test]
+    fn exponents_that_overflow_are_refused_rather_than_wrapped() {
+        // `-1 * -2147483648` overflows, which panicked in a debug build and
+        // wrapped in a release build.
+        assert!(parse_unit_expr("kg/m^-2147483648").is_err());
+        // `kg^2147483647 * kg` overflows the sum of the kilogram exponents.
+        assert!(parse_unit_expr("kg^2147483647*kg").is_err());
+        assert!(parse_unit_expr("m^-2147483648").is_ok());
     }
 }

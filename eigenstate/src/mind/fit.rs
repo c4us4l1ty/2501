@@ -109,6 +109,11 @@ pub fn check_law(
     if !is_positive(constant) {
         return Err("the constant must be a positive number".to_owned());
     }
+    // A target that is also an input can be satisfied by a constant of one with
+    // no test of the observations, so it is refused rather than admitted.
+    if inputs.iter().any(|name| name == target) {
+        return Err(format!("{target} cannot also be one of its own inputs"));
+    }
     if inputs.len() != exponents.len() {
         return Err("each input needs exactly one exponent".to_owned());
     }
@@ -134,7 +139,14 @@ pub fn check_law(
             .get(name)
             .map(|measured| measured.dims)
             .ok_or_else(|| format!("no observation measures {name}"))?;
-        expected = expected.times(dims.scaled(*exponent));
+        let factor = match dims.scaled(*exponent) {
+            Some(factor) => factor,
+            None => return Err(format!("the exponent {exponent} on {name} is too large")),
+        };
+        expected = match expected.times(factor) {
+            Some(product) => product,
+            None => return Err(format!("the exponents on {target} are too large")),
+        };
     }
     if expected != target_dims {
         return Err(format!(
@@ -290,5 +302,27 @@ mod tests {
         let changed = observation(10.0, 5.0, 51.0);
         assert!(a.same_values(&same));
         assert!(!a.same_values(&changed));
+    }
+
+    #[test]
+    fn a_target_cannot_also_be_an_input() {
+        // With force as an input and a constant of one, the claim holds with no
+        // test of the observations, so the gate refuses it.
+        let [a, b, c] = three_newton_observations();
+        let evidence = vec![("a", &a), ("b", &b), ("c", &c)];
+        let inputs = vec!["force".to_owned(), "mass".to_owned()];
+        let reason = check_law(&evidence, "force", &inputs, &[1, 0], 1.0).expect_err("refused");
+        assert!(reason.contains("cannot also be one of its own inputs"), "{reason}");
+    }
+
+    #[test]
+    fn exponents_too_large_to_check_are_refused_not_wrapped() {
+        // The sum of two mass exponents overflows, so the check cannot be made.
+        let [a, b, c] = three_newton_observations();
+        let evidence = vec![("a", &a), ("b", &b), ("c", &c)];
+        let inputs = vec!["mass".to_owned(), "mass".to_owned()];
+        let reason =
+            check_law(&evidence, "force", &inputs, &[i32::MAX, 1], 1.0).expect_err("refused");
+        assert!(reason.contains("too large"), "{reason}");
     }
 }

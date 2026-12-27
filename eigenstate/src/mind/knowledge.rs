@@ -26,8 +26,14 @@ impl Belief {
     pub fn from_text(number: &str, unit: &str, provenance: &str) -> Result<Belief, String> {
         let magnitude = parse_magnitude(number)?;
         let unit = parse_unit_expr(unit)?;
+        let si = magnitude * unit.scale;
+        // A huge unit exponent can overflow the scale, and zero times infinity
+        // is NaN. Either would be stored and replayed, so it is refused here.
+        if !si.is_finite() {
+            return Err(format!("{number} {} is not a finite quantity", unit.text));
+        }
         Ok(Belief {
-            quantity: Quantity::new(magnitude * unit.scale, unit.dims),
+            quantity: Quantity::new(si, unit.dims),
             number: magnitude,
             unit_text: unit.text,
             provenance: provenance.to_owned(),
@@ -435,5 +441,13 @@ mod tests {
         assert!(is_variable_name("X"));
         assert!(!is_variable_name("copper"));
         assert!(!is_variable_name("100"));
+    }
+
+    #[test]
+    fn a_given_value_that_is_not_finite_is_refused() {
+        // The scale overflows to infinity, and zero times infinity is NaN. Neither
+        // may be stored, because replay would keep it.
+        assert!(Belief::from_text("0", "km^2147483647", "test:1").is_err());
+        assert!(Belief::from_text("1", "km^2147483647", "test:1").is_err());
     }
 }

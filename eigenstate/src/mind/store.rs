@@ -27,6 +27,11 @@ const LOG_FILE: &str = "events.log";
 /// accidental and partial damage, not a deliberate rewrite. `--expect-head`
 /// with a head kept elsewhere is the defence against that.
 const HEAD_FILE: &str = "events.head";
+/// Held while a run has the store open. It is created exclusively, so a second
+/// run cannot open the same store and chain its records to a stale head. A run
+/// that stops without releasing it leaves it behind; the next run says so, and
+/// the file is removed by hand once no run is active.
+const LOCK_FILE: &str = "events.lock";
 
 /// The digest that starts the chain. It is the digest of the header line, so the
 /// header is covered too.
@@ -48,20 +53,18 @@ pub struct Store {
     /// True once the log has passed the chain check. Only then is the head
     /// file written, so a damaged log never overwrites the recorded head.
     checked: bool,
+    /// True while this handle holds the lock file. Only a handle that created
+    /// the lock removes it, so a refused open never removes another run's lock.
+    locked: bool,
 }
 
 impl Drop for Store {
     fn drop(&mut self) {
-        if !self.checked {
-            return;
+        if self.checked {
+            self.record_head();
         }
-        // Written to a temporary file and renamed, so a crash cannot leave a
-        // partial head file. A failure here only leaves an older head on
-        // record, which the next check still accepts.
-        let path = self.directory.join(HEAD_FILE);
-        let temporary = self.directory.join(format!("{HEAD_FILE}.tmp"));
-        if fs::write(&temporary, format!("{}\n", self.head())).is_ok() {
-            let _ = fs::rename(&temporary, &path);
+        if self.locked {
+            let _ = fs::remove_file(self.directory.join(LOCK_FILE));
         }
     }
 }
@@ -70,22 +73,50 @@ impl Store {
     pub fn open(directory: &Path) -> Result<Store, String> {
         fs::create_dir_all(directory)
             .map_err(|error| format!("could not create store {}: {error}", directory.display()))?;
-        let log = directory.join(LOG_FILE);
-        if !log.exists() {
-            fs::write(&log, format!("{HEADER}\n"))
-                .map_err(|error| format!("could not create {}: {error}", log.display()))?;
-        }
         let mut store = Store {
             directory: directory.to_path_buf(),
-            log,
+            log: directory.join(LOG_FILE),
             head: RefCell::new(genesis()),
             checked: false,
+            locked: false,
         };
+        store.acquire_lock()?;
+        if !store.log.exists() {
+            fs::write(&store.log, format!("{HEADER}\n"))
+                .map_err(|error| format!("could not create {}: {error}", store.log.display()))?;
+        }
         // Checking the chain here means an edited log is refused before any
         // statement runs, and it sets the head that the next append extends.
         store.read_records()?;
         store.checked = true;
         Ok(store)
+    }
+
+    fn acquire_lock(&mut self) -> Result<(), String> {
+        let path = self.directory.join(LOCK_FILE);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => {
+                self.locked = true;
+                Ok(())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
+                "the store {} is in use by another run, or an earlier run stopped before it finished. If no run is active, delete {} and run again",
+                self.directory.display(),
+                path.display()
+            )),
+            Err(error) => Err(format!("could not lock {}: {error}", path.display())),
+        }
+    }
+
+    /// Writes the head to a temporary file and renames it, so a crash cannot
+    /// leave a partial head file. A failure only leaves an older head on
+    /// record, which the next check still accepts.
+    fn record_head(&self) {
+        let path = self.directory.join(HEAD_FILE);
+        let temporary = self.directory.join(format!("{HEAD_FILE}.tmp"));
+        if fs::write(&temporary, format!("{}\n", self.head())).is_ok() {
+            let _ = fs::rename(&temporary, &path);
+        }
     }
 
     pub fn log_path(&self) -> &Path {
@@ -137,7 +168,10 @@ impl Store {
                 .rsplit_once('\t')
                 .and_then(|(content, digest)| digest.strip_prefix('#').map(|d| (content, d)))
                 .ok_or_else(|| {
-                    format!("{} line {number}: record has no hash", self.log.display())
+                    format!(
+                        "{} line {number}: record has no hash. If this is the last line and an interrupted write cut it short, delete it: an incomplete record was never reported as admitted. Any other change to the log is an edit",
+                        self.log.display()
+                    )
                 })?;
             let expected = chain_digest(&head, content);
             if digest != expected {
@@ -597,6 +631,42 @@ mod tests {
             .err()
             .unwrap_or_else(|| panic!("the forged proof is refused"));
         assert!(error.contains("fails its proof"), "{error}");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_second_handle_cannot_open_a_store_in_use() {
+        let directory = fresh("locked");
+        let first = Store::open(&directory).expect("open");
+        let error = Store::open(&directory)
+            .err()
+            .unwrap_or_else(|| panic!("a second open is refused"));
+        assert!(error.contains("in use by another run"), "{error}");
+        // The refused open must not remove the lock that the first handle holds.
+        assert!(directory.join(LOCK_FILE).exists());
+        drop(first);
+        assert!(!directory.join(LOCK_FILE).exists());
+        assert!(Store::open(&directory).is_ok(), "the lock is released on drop");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn an_incomplete_last_line_says_what_to_do() {
+        // A write cut short by a crash leaves a line with no hash. The message
+        // must say that the line was never admitted, so it can be removed.
+        let directory = fresh("torn");
+        let store = Store::open(&directory).expect("open");
+        three_records(&store);
+        let path = store.log_path().to_path_buf();
+        drop(store);
+        let mut text = fs::read_to_string(&path).expect("read");
+        text.push_str("given\tspeed\t6\tm/s");
+        fs::write(&path, text).expect("write");
+        let error = Store::open(&directory)
+            .err()
+            .unwrap_or_else(|| panic!("an incomplete line is refused"));
+        assert!(error.contains("line 5"), "{error}");
+        assert!(error.contains("interrupted write"), "{error}");
         let _ = fs::remove_dir_all(&directory);
     }
 }
