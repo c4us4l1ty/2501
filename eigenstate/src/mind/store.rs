@@ -660,7 +660,10 @@ mod tests {
         assert!(directory.join(LOCK_FILE).exists());
         drop(first);
         assert!(!directory.join(LOCK_FILE).exists());
-        assert!(Store::open(&directory).is_ok(), "the lock is released on drop");
+        assert!(
+            Store::open(&directory).is_ok(),
+            "the lock is released on drop"
+        );
         let _ = fs::remove_dir_all(&directory);
     }
 

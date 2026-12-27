@@ -312,7 +312,10 @@ mod tests {
         let evidence = vec![("a", &a), ("b", &b), ("c", &c)];
         let inputs = vec!["force".to_owned(), "mass".to_owned()];
         let reason = check_law(&evidence, "force", &inputs, &[1, 0], 1.0).expect_err("refused");
-        assert!(reason.contains("cannot also be one of its own inputs"), "{reason}");
+        assert!(
+            reason.contains("cannot also be one of its own inputs"),
+            "{reason}"
+        );
     }
 
     #[test]
