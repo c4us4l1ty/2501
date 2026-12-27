@@ -146,7 +146,7 @@ The larger post-human vision remains a research horizon. It does not block a use
 
 ## Track S — Project 2501 substrate in `.es`
 
-**Status:** S0, S1, and S2 implemented (`eigenstate mind`), tested locally on Rust 1.88; CI on 1.83 pending for S2 · S1 and S2 reasoning in `.es` (owner decision: solver, rounds, and fitting in `lib/reason.es` and `lib/fit.es`) · **Design:** [`2501-SUBSTRATE.md`](2501-SUBSTRATE.md) · **Grammar:** [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md)
+**Status:** S0, S1, and S2 implemented (`eigenstate mind`), tested locally on Rust 1.88 and 1.85; CI on Rust 1.83 green at `aa00170` · S1 and S2 reasoning in `.es` (owner decision: solver, rounds, and fitting in `lib/reason.es` and `lib/fit.es`) · **Design:** [`2501-SUBSTRATE.md`](2501-SUBSTRATE.md) · **Grammar:** [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md)
 
 Project 2501 is written in the `.es` language; Rust only implements the toolchain. The track runs alongside the Eigenstate milestones and does not change their exit gates. Its stages S0–S7 (dimensioned knowledge, rules, hypotheses, procedures, dialogue, consolidation, metacognition, and the puppet master) each require their own exit evidence before the next begins. Nothing in this track is a claim of consciousness.
 
