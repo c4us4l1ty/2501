@@ -1,4 +1,4 @@
-//! `eigenstate mind`: a non-neural substrate for Project 2501, written in .es.
+//! `eigenstate mind`: the Eigenstate substrate for Project 2501, written in .es.
 //!
 //! A mind program is a sequence of statements. Each one either ADMITS
 //! knowledge through a checked gate or REFUSES it with a recorded reason.
@@ -1001,6 +1001,30 @@ fn execute(
                 let value = machine.call("answers", vec![goals_value(goals)])?;
                 answers_from(&value)?
             };
+            // The `.es` solver proposes answers, but the kernel checks that
+            // every printed goal and premise belongs to the admitted state.
+            for answer in &answers {
+                for goal in goals {
+                    let key = goal.ground_key(&answer.subst).ok_or_else(|| {
+                        format!(
+                            "query engine returned an unbound variable in goal {}",
+                            goal.pred
+                        )
+                    })?;
+                    if knowledge.fact(&key).is_none() {
+                        return Err(format!(
+                            "query engine returned unadmitted fact {key}; answers must come from the admitted state"
+                        ));
+                    }
+                }
+                for premise in &answer.premises {
+                    if knowledge.fact(premise).is_none() {
+                        return Err(format!(
+                            "query engine returned premise {premise}, which is not admitted"
+                        ));
+                    }
+                }
+            }
             if answers.is_empty() {
                 println!("answer: none");
                 return Ok(false);
