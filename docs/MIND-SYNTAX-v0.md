@@ -168,7 +168,14 @@ The same six checks run on every `derived` record when the log is replayed. A re
 
 ## 7. The log
 
-`<store>/events.log` is tab-separated, one record per line, and begins with the header `eigenstate-mind-log\tv0`. Fields are cleaned so that a record never spans lines.
+`<store>/events.log` is tab-separated, one record per line, and begins with the header `eigenstate-mind-log\tv1`. Fields are cleaned so that a record never spans lines.
+
+**Hash chain (v1).** Each record line ends with a tab and `#` followed by a 64-digit lowercase SHA-256 digest:
+
+- The genesis digest is the SHA-256 of the header line's text, `eigenstate-mind-log\tv1`.
+- For each record, the digest is the SHA-256 of the previous digest, a newline, and the record's content (the fields before the final `\t#...`).
+
+So the last digest covers every record and the header. On load, each record's digest is recomputed and compared. A mismatch stops the load with the line number. The chain is public and unkeyed, so anyone can recompute it. A rewrite of the whole log therefore passes the chain check. To catch one, use the **log head**: every run prints `log head: <digest>` at its end, and `eigenstate mind --expect-head <digest> ...` refuses to run unless the log's head is that digest. Record the head outside the store. A v0 log, with no chain, is refused; start a new `--store` directory.
 
 | Record | Fields | Replayed |
 | --- | --- | --- |
@@ -185,7 +192,7 @@ The same six checks run on every `derived` record when the log is replayed. A re
 | `contradicted` | law key, observation id, provenance | yes |
 | `refused` | provenance, statement text, reason | no |
 
-Provenance is `path:line`. The escaped definition text stores newlines and tabs as `\n` and `\t`, and backslashes as `\\`. Replay re-checks every constraint. A log that admits a forbidden atom, or a derived fact without its premises, is rejected at load.
+Provenance is `path:line`. The escaped definition text stores newlines and tabs as `\n` and `\t`, and backslashes as `\\`. Replay re-checks every constraint. A log that admits a forbidden atom, or a derived fact without its premises, is rejected at load. The derived check is the same proof check as admission (`verify_derivation`), so a recomputed digest cannot make an unproved fact load.
 
 ## 8. Proof
 

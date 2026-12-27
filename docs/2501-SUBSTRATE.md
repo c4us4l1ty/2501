@@ -102,7 +102,7 @@ Each stage has an exit test. A later stage does not start until the earlier one 
 | **S3 Physics task suite (implemented)** | Hand-checked physics and unit tasks run as separate processes on one store, with restart retention, contradiction refusal, and law recovery | `tests/physics_suite.rs`: F=ma, kinematics (22.6 m/s and 25.6 m), kinetic energy (9 J), unit conversion (2 km over 4 s is 500 m/s), a force plus a mass refused, a given not revised, KE law recovered from four observations and retained across a restart, a wrong constant refused at 100%, a falsifying observation retiring the law across a restart, and "no admissible candidate" for m a + 1 N. Chosen by the owner on 2026-12-27 as S3. |
 | **S3b Procedures (not started)** | Named reusable computations with a record of each use. This was the earlier S3; it moves after the physics suite. | One procedure reused across two different problems |
 | **S4 Dialogue** | Follow-up questions that refer to earlier answers, and a conversation record | A scripted multi-turn session with the same answers on replay |
-| **S5 Consolidation** | Compaction of the log into a snapshot, with a hash chain that proves the snapshot equals the replay | Snapshot-and-replay produce byte-identical state |
+| **S5 Consolidation** | Compaction of the log into a snapshot, whose digest must match the chained log's head (the chain itself is in place since the hash-chain change) | Snapshot-and-replay produce byte-identical state |
 | **S6 Metacognition** | The system explains why it cannot answer: missing names, dimension gaps, conflicts with admitted facts | Explanations are derived from refusal records, not written by hand |
 | **S7 Puppet master** | A program that proposes new `.es` programs, evaluates them in an isolated store, and promotes one only by an explicit, reversible step | Promotion and rollback are tested; a bad proposal is refused |
 
@@ -128,7 +128,7 @@ The puppet master is S7. It is the point where the system starts to operate itse
 - **The fit's constant comes from one observation.** Each exponent vector takes its constant from the first observation that measures all its variables. The gate checks it against the rest. A noisy first observation can hide a true law.
 - **Fit output is verbose.** Each `fit` records one refusal per candidate, which is about 25 lines for two inputs, most of them dimension mismatches. The log keeps them as negative knowledge, and the terminal shows them too.
 - **No input language.** Natural-language questions are not handled. Measuring that is S4 and later.
-- **The log is not tamper-evident.** Lines can be deleted, and given or observation lines can be edited without trace. Replay re-checks derived records and laws, but not givens. See [`THREAT-MODEL.md`](THREAT-MODEL.md), threat 9. A hash chain belongs with the snapshot stage.
+- **The log is tamper-evident only in the middle.** Each record is chained to the one before, so an edit or a deletion in the middle is refused on load. A deleted last line, or a rewrite with recomputed digests, passes unless the head recorded outside the store is checked with `--expect-head`. See [`THREAT-MODEL.md`](THREAT-MODEL.md), threat 9. Replay re-checks derived records and laws, but not givens.
 - **Basis labels do not check truth.** `assumed` means the user stated it. It does not mean it is true.
 - **Refusal wording is not localized and is not yet a stable interface.**
 
