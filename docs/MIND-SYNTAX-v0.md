@@ -55,15 +55,16 @@ Expressions contain names, dimensionless numbers, `+ - * /`, parentheses, and in
 
 1. The constant is a positive, finite number.
 2. The dimensions balance: the target's dimensions equal the product of the inputs' dimensions raised to their exponents.
-3. Every such observation agrees within 1%, a tolerance fixed by the kernel.
+3. At least three observations measure all of its variables. Two cannot test a law, since one agreement can be a coincidence.
+4. Every such observation agrees within 1%, a tolerance fixed by the kernel.
 
-The exponents are integers from -2 to 2. A law's identity is its target, inputs, and exponents. Its constant is part of the claim, so the same exponents with a different constant are refused.
+The exponents are integers from -2 to 2. A law's identity is its target, inputs, and exponents. A claim for the same exponents is the same law if its constant agrees with the admitted constant within 1% and it also passes checks 1 to 4 on the observations. The admitted constant is kept, and the run reports `unchanged`. Any other constant for the same exponents is refused.
 
 **Observations are data.** An observation that is well formed is always admitted. It may contradict a law. A new observation that falsifies a usable law marks that law `contradicted`, and the marking is recorded. A contradicted law stays on record, is not usable, and cannot be admitted again. An observation id is never revised: a repeat with the same values is `unchanged`, and a different one is refused.
 
 **Fitting.** `lib/fit.es` tries each exponent vector in a fixed order. For each, it computes the constant that each observation implies, that is the target value divided by the monomial of the inputs, and takes their mean. It offers that claim to the gate. The gate checks every observation that measures all the variables against the mean, within the tolerance. So one observation that disagrees beyond 1% still refutes the law, whichever observation it is. Averaging means measurement noise within the tolerance does not decide the constant. A refused candidate is recorded, which is the negative knowledge. Those refusals do not make the run exit 1, because a search is expected to reject most of its candidates. A `claim` refusal does exit 1.
 
-An admitted law reports the largest disagreement among its observations, for example `largest disagreement 0.81%`. The mean is stored in full precision. A `claim` must give the stored constant bit for bit, so a user's rounded constant can be refused as a different one; the refusal names the stored value.
+An admitted law reports the largest disagreement among its observations, for example `largest disagreement 0.81%`. The mean is stored in full precision. A `claim` that restates the stored constant within 1% is treated as the same law, as described above. A `claim` beyond 1% is refused, and the refusal names the stored value.
 
 ### Relations and inference
 
@@ -153,6 +154,8 @@ A statement is admitted, or it is refused with a reason. Admitted statements are
 
 Re-stating an admitted fact, rule, forbid, definition, or observation is reported as `unchanged`. It is not an error. A `claim` or `observe` that is refused exits 1. A `fit` that finds no admissible law exits 0, because the answer is valid.
 
+A statement that exceeds a resource limit stops with an error and exits 1. The limits are 5,000,000 evaluation steps and call depth 64 per statement, `range` up to 100,000, at most 1000 derive rounds, and 20,000,000 list nodes built or passed per statement. The list budget stops a program that would otherwise exhaust memory, which before it aborted the process.
+
 ## 6. The admission gate
 
 Every derived fact enters through `admit`. The gate, in Rust, accepts a candidate only if all of these hold:
@@ -177,7 +180,9 @@ The same six checks run on every `derived` record when the log is replayed. A re
 - The genesis digest is the SHA-256 of the header line's text, `eigenstate-mind-log\tv1`.
 - For each record, the digest is the SHA-256 of the previous digest, a newline, and the record's content (the fields before the final `\t#...`).
 
-So the last digest covers every record and the header. On load, each record's digest is recomputed and compared. A mismatch stops the load with the line number. The chain is public and unkeyed, so anyone can recompute it. A rewrite of the whole log therefore passes the chain check. To catch one, use the **log head**: every run prints `log head: <digest>` at its end, and `eigenstate mind --expect-head <digest> ...` refuses to run unless the log's head is that digest. Record the head outside the store. A v0 log, with no chain, is refused; start a new `--store` directory.
+So the last digest covers every record and the header. On load, each record's digest is recomputed and compared. A mismatch stops the load with the line number.
+
+**Head file.** Each checked run also writes `<store>/events.head`, the head as of that run, by writing a temporary file and renaming it. On the next open, the log must still contain the recorded head. If it does not, the load stops, because records were removed from the end or the last record was edited. A missing head file is accepted, and a head file that is behind the log is accepted, as after a run that stopped before it wrote the file. The head file is only as safe as the store: whoever can edit the store can remove it. The chain is public and unkeyed, so anyone can recompute it. A rewrite of the whole log therefore passes the chain check. To catch one, use the **log head**: every run prints `log head: <digest>` at its end, and `eigenstate mind --expect-head <digest> ...` refuses to run unless the log's head is that digest. Record the head outside the store. Recording the head outside the store is the only defence against a full rewrite. A v0 log, with no chain, is refused; start a new `--store` directory.
 
 | Record | Fields | Replayed |
 | --- | --- | --- |
@@ -208,7 +213,7 @@ Each derived fact stores its rule name and the keys of its premises, in goal ord
 | `basis: computed from its inputs; dimensions checked` | `ask` of a definition | Computed from the inputs, with dimensions checked. The inputs keep their own basis. |
 | `basis: proved by rules from given facts` | `query` answers with a derived fact | Concluded by rules, with each step in the proof printed above it. |
 | `basis: assumed (a given fact)` | `query` answers that are given facts | Stated by the user. |
-| `basis: tested within 1% on N observation(s)` | `laws` | Fitted, and agreeing with the N observations that measure all its variables. It is not proved. |
+| `basis: tested within 1% on N observation(s)` | `laws` | Fitted, and agreeing with the N observations that measure all its variables. N is at least 3. It is not proved. |
 
 ## 9. Not in v0
 
