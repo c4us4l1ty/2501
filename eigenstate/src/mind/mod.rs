@@ -21,6 +21,7 @@ pub mod fit;
 pub mod knowledge;
 pub mod lang;
 pub mod logic;
+pub mod sha256;
 pub mod store;
 pub mod units;
 
@@ -127,12 +128,18 @@ struct Program {
 /// Entry point for `eigenstate mind [--store DIR] PROGRAM.es...`.
 pub fn main_entry(args: Vec<String>) -> Result<(), String> {
     let mut store_directory = PathBuf::from(DEFAULT_STORE);
+    let mut expected_head: Option<String> = None;
     let mut files = Vec::new();
     let mut arguments = args.into_iter();
     while let Some(argument) = arguments.next() {
         if argument == "--store" {
             let directory = arguments.next().ok_or("--store needs a directory")?;
             store_directory = PathBuf::from(directory);
+        } else if argument == "--expect-head" {
+            let head = arguments
+                .next()
+                .ok_or("--expect-head needs the log head recorded by an earlier run")?;
+            expected_head = Some(head);
         } else {
             files.push(argument);
         }
@@ -142,11 +149,21 @@ pub fn main_entry(args: Vec<String>) -> Result<(), String> {
     }
 
     let store = Store::open(&store_directory)?;
+    if let Some(expected) = &expected_head {
+        // Checked before anything runs, so a changed log admits nothing.
+        if store.head() != *expected {
+            return Err(format!(
+                "the log head is {}, but --expect-head is {expected}: the log has changed since that head was recorded",
+                store.head()
+            ));
+        }
+    }
     let mut knowledge = store.load()?;
     let mut refusals = 0;
     for file in &files {
         refusals += run_file(&store, &mut knowledge, file, 0)?;
     }
+    println!("log head: {}", store.head());
     if refusals > 0 {
         return Err(format!(
             "{refusals} statement(s) refused; the refusals are recorded in {}",

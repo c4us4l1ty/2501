@@ -2,6 +2,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+fn run_with_head(store: &Path, head: &str, programs: &[&str]) -> Output {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let paths: Vec<PathBuf> = programs.iter().map(|program| root.join(program)).collect();
+    Command::new(env!("CARGO_BIN_EXE_eigenstate-orbit-lab"))
+        .arg("mind")
+        .arg("--store")
+        .arg(store)
+        .arg("--expect-head")
+        .arg(head)
+        .args(paths)
+        .output()
+        .expect("run eigenstate mind")
+}
+
 fn run(store: &Path, programs: &[&str]) -> Output {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let paths: Vec<PathBuf> = programs.iter().map(|program| root.join(program)).collect();
@@ -71,7 +85,7 @@ fn admitted_facts_survive_restarts_and_contradictions_are_refused() {
 
     // The refusals are part of the record, not just console output.
     let log = fs::read_to_string(store.join("events.log")).expect("event log");
-    assert!(log.starts_with("eigenstate-mind-log\tv0\n"));
+    assert!(log.starts_with("eigenstate-mind-log\tv1\n"));
     assert!(log
         .lines()
         .any(|line| line.starts_with("given\tmass\t10\tkg\t")));
@@ -498,27 +512,62 @@ fn derive_runs_past_the_size_where_the_unindexed_solver_stopped() {
 }
 
 #[test]
-fn a_hand_edited_derivation_is_refused_on_restart() {
-    // The log is the record of what was admitted. A derived line that the proof
-    // check would refuse must not load, or a hand edit could add a fact with no
-    // proof behind it.
-    use std::io::Write;
+fn a_hand_edited_record_breaks_the_chain_on_restart() {
+    // The log is chained: each record carries a digest of itself and everything
+    // before it. Editing one record must stop the load before any statement runs.
     let store = fresh_store("tamper");
     let first = run(&store, &["examples/mind/chain.es"]);
     assert!(first.status.success(), "{}", text(&first));
-    let mut log = fs::OpenOptions::new()
-        .append(true)
-        .open(store.join("events.log"))
-        .expect("open log");
-    log.write_all(
-        b"derived\tis_a\tcopper,gold\tisa_transitive\tis_a(copper,metal);is_a(metal,conductor)\n",
-    )
-    .expect("append forged record");
-    drop(log);
+    let log_path = store.join("events.log");
+    let log = fs::read_to_string(&log_path).expect("read log");
+    let edited = log.replacen(
+        "derived\tis_a\tcopper,conductor",
+        "derived\tis_a\tcopper,gold",
+        1,
+    );
+    assert_ne!(edited, log, "the test must change a derived record");
+    fs::write(&log_path, edited).expect("write edited log");
     let restart = run(&store, &["examples/mind/chain_restart.es"]);
     let out = text(&restart);
     assert_eq!(restart.status.code(), Some(1), "{out}");
-    assert!(out.contains("fails its proof"), "{out}");
+    assert!(out.contains("the hash chain breaks"), "{out}");
     assert!(!out.contains("answer:"), "{out}");
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn an_expected_head_detects_a_rewritten_log() {
+    // A full rewrite with recomputed digests passes the chain check, so the head
+    // recorded from the first run is the only thing that catches it.
+    let store = fresh_store("head");
+    let first = run(&store, &["examples/mind/chain.es"]);
+    assert!(first.status.success(), "{}", text(&first));
+    let head = text(&first)
+        .lines()
+        .find_map(|line| line.strip_prefix("log head: ").map(str::to_owned))
+        .expect("the run prints its log head");
+    assert_eq!(head.len(), 64, "{head}");
+
+    let same = run_with_head(&store, &head, &["examples/mind/chain_restart.es"]);
+    assert!(same.status.success(), "{}", text(&same));
+
+    let wrong = "0".repeat(64);
+    let refused = run_with_head(&store, &wrong, &["examples/mind/chain_restart.es"]);
+    let out = text(&refused);
+    assert_eq!(refused.status.code(), Some(1), "{out}");
+    assert!(out.contains("--expect-head is"), "{out}");
+    assert!(!out.contains("answer:"), "{out}");
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn a_v0_log_is_refused_with_a_clear_message() {
+    let store = fresh_store("legacy");
+    fs::create_dir_all(&store).expect("create store");
+    fs::write(store.join("events.log"), "eigenstate-mind-log\tv0\n").expect("write v0 log");
+    let output = run(&store, &["examples/mind/chain_restart.es"]);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(out.contains("is a v0 log"), "{out}");
     let _ = fs::remove_dir_all(&store);
 }

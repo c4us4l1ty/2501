@@ -2,10 +2,10 @@
 //! a restart reproduces exactly what was admitted, including every derived fact
 //! and the proof that produced it. Refusals stay on record but are not replayed.
 
+use std::cell::RefCell;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-
 use std::rc::Rc;
 
 use super::engine::verify_derivation;
@@ -14,12 +14,30 @@ use super::fit::{check_law, law_key, Law, Observation};
 use super::knowledge::{Belief, Definition, Fact, Knowledge, Origin, RuleDef};
 use super::lang::{self, Value};
 use super::logic;
+use super::sha256;
 
-pub const HEADER: &str = "eigenstate-mind-log\tv0";
+/// The first line of every log. Version 1 chains each record to the one before
+/// it. A v0 log has no chain and is not read.
+pub const HEADER: &str = "eigenstate-mind-log\tv1";
+const LEGACY_HEADER_PREFIX: &str = "eigenstate-mind-log\tv0";
 const LOG_FILE: &str = "events.log";
+
+/// The digest that starts the chain. It is the digest of the header line, so the
+/// header is covered too.
+fn genesis() -> String {
+    sha256::hex_digest(HEADER.as_bytes())
+}
+
+/// The digest of a record, chained to the digest before it. The separator keeps
+/// the two parts unambiguous, and records contain no newlines.
+fn chain_digest(previous: &str, content: &str) -> String {
+    sha256::hex_digest(format!("{previous}\n{content}").as_bytes())
+}
 
 pub struct Store {
     log: PathBuf,
+    /// The digest of the last record, or the genesis digest for an empty log.
+    head: RefCell<String>,
 }
 
 impl Store {
@@ -31,48 +49,97 @@ impl Store {
             fs::write(&log, format!("{HEADER}\n"))
                 .map_err(|error| format!("could not create {}: {error}", log.display()))?;
         }
-        Ok(Store { log })
+        let store = Store {
+            log,
+            head: RefCell::new(genesis()),
+        };
+        // Checking the chain here means an edited log is refused before any
+        // statement runs, and it sets the head that the next append extends.
+        store.read_records()?;
+        Ok(store)
     }
 
     pub fn log_path(&self) -> &Path {
         &self.log
     }
 
+    /// The digest of the last record. Recording it outside the store lets a later
+    /// run check that the log is still the one that was recorded.
+    pub fn head(&self) -> String {
+        self.head.borrow().clone()
+    }
+
     pub fn load(&self) -> Result<Knowledge, String> {
-        let text = fs::read_to_string(&self.log)
-            .map_err(|error| format!("could not read {}: {error}", self.log.display()))?;
-        let mut lines = text.lines();
-        if lines.next() != Some(HEADER) {
-            return Err(format!("{} has an unrecognized header", self.log.display()));
-        }
+        let records = self.read_records()?;
         let mut knowledge = Knowledge::default();
-        for (index, line) in lines.enumerate() {
-            let number = index + 2;
-            if line.is_empty() {
-                continue;
-            }
-            replay_record(&mut knowledge, line)
+        for (number, content) in records {
+            replay_record(&mut knowledge, &content)
                 .map_err(|error| format!("{} line {number}: {error}", self.log.display()))?;
         }
         knowledge.check_consistency()?;
         Ok(knowledge)
     }
 
-    /// Appends one record. Tabs and newlines inside fields are flattened so a
-    /// record always occupies exactly one line.
+    /// Reads the log and checks its chain. Returns each record's line number and
+    /// its content, without the digest, and sets the head.
+    fn read_records(&self) -> Result<Vec<(usize, String)>, String> {
+        let text = fs::read_to_string(&self.log)
+            .map_err(|error| format!("could not read {}: {error}", self.log.display()))?;
+        let mut lines = text.lines();
+        match lines.next() {
+            Some(HEADER) => {}
+            Some(line) if line.starts_with(LEGACY_HEADER_PREFIX) => {
+                return Err(format!(
+                    "{} is a v0 log, which has no hash chain. This build reads only v1 logs; use a new --store directory",
+                    self.log.display()
+                ));
+            }
+            _ => return Err(format!("{} has an unrecognized header", self.log.display())),
+        }
+        let mut head = genesis();
+        let mut records = Vec::new();
+        for (index, line) in lines.enumerate() {
+            let number = index + 2;
+            if line.is_empty() {
+                continue;
+            }
+            let (content, digest) = line
+                .rsplit_once('\t')
+                .and_then(|(content, digest)| digest.strip_prefix('#').map(|d| (content, d)))
+                .ok_or_else(|| {
+                    format!("{} line {number}: record has no hash", self.log.display())
+                })?;
+            let expected = chain_digest(&head, content);
+            if digest != expected {
+                return Err(format!(
+                    "{} line {number}: the hash chain breaks here, so a record was edited, removed, or inserted outside the program",
+                    self.log.display()
+                ));
+            }
+            records.push((number, content.to_owned()));
+            head = expected;
+        }
+        *self.head.borrow_mut() = head;
+        Ok(records)
+    }
+
+    /// Appends one record, chained to the head. Tabs and newlines inside fields
+    /// are flattened so a record always occupies exactly one line.
     pub fn append(&self, fields: &[&str]) -> Result<(), String> {
-        let mut record = fields
+        let content = fields
             .iter()
             .map(|field| clean(field))
             .collect::<Vec<String>>()
             .join("\t");
-        record.push('\n');
+        let digest = chain_digest(&self.head.borrow(), &content);
         let mut file = OpenOptions::new()
             .append(true)
             .open(&self.log)
             .map_err(|error| format!("could not open {}: {error}", self.log.display()))?;
-        file.write_all(record.as_bytes())
-            .map_err(|error| format!("could not write {}: {error}", self.log.display()))
+        file.write_all(format!("{content}\t#{digest}\n").as_bytes())
+            .map_err(|error| format!("could not write {}: {error}", self.log.display()))?;
+        *self.head.borrow_mut() = digest;
+        Ok(())
     }
 }
 
@@ -290,5 +357,144 @@ fn replay_record(knowledge: &mut Knowledge, line: &str) -> Result<(), String> {
         }
         ["refused", ..] => Ok(()),
         _ => Err("unrecognized record".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fresh(name: &str) -> PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("eigenstate-chain-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        directory
+    }
+
+    fn three_records(store: &Store) {
+        store
+            .append(&["given", "mass", "10", "kg", "test:1"])
+            .expect("append");
+        store
+            .append(&["given", "force", "50", "N", "test:2"])
+            .expect("append");
+        store
+            .append(&["given", "speed", "5", "m/s", "test:3"])
+            .expect("append");
+    }
+
+    #[test]
+    fn the_head_survives_a_reopen() {
+        let directory = fresh("reopen");
+        let store = Store::open(&directory).expect("open");
+        three_records(&store);
+        let head = store.head();
+        drop(store);
+        let reopened = Store::open(&directory).expect("reopen");
+        assert_eq!(reopened.head(), head);
+        // The next append extends the same chain, so the log still reads back.
+        reopened
+            .append(&["given", "time", "2", "s", "test:4"])
+            .expect("append after reopen");
+        let knowledge = reopened.load().expect("the extended chain loads");
+        assert!(knowledge.belief("time").is_some());
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn an_edited_record_is_refused_with_its_line() {
+        let directory = fresh("edit");
+        let store = Store::open(&directory).expect("open");
+        three_records(&store);
+        let path = store.log_path().to_path_buf();
+        drop(store);
+        let text = fs::read_to_string(&path).expect("read");
+        fs::write(&path, text.replace("given\tforce\t50", "given\tforce\t500")).expect("write");
+        let error = Store::open(&directory)
+            .err()
+            .unwrap_or_else(|| panic!("an edit is refused"));
+        assert!(error.contains("line 3"), "{error}");
+        assert!(error.contains("the hash chain breaks"), "{error}");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_removed_record_is_refused() {
+        let directory = fresh("delete");
+        let store = Store::open(&directory).expect("open");
+        three_records(&store);
+        let path = store.log_path().to_path_buf();
+        drop(store);
+        let text = fs::read_to_string(&path).expect("read");
+        let mut kept = String::new();
+        for line in text.lines().filter(|line| !line.contains("force")) {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+        fs::write(&path, kept).expect("write");
+        let error = Store::open(&directory)
+            .err()
+            .unwrap_or_else(|| panic!("a removal is refused"));
+        assert!(error.contains("the hash chain breaks"), "{error}");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn dropping_the_last_record_is_not_detected_without_a_recorded_head() {
+        // A chain cannot see a missing tail. The defence is a head recorded
+        // outside the store, which the CLI checks with --expect-head.
+        let directory = fresh("truncate");
+        let store = Store::open(&directory).expect("open");
+        three_records(&store);
+        let before = store.head();
+        let path = store.log_path().to_path_buf();
+        drop(store);
+        let text = fs::read_to_string(&path).expect("read");
+        let mut kept = String::new();
+        for line in text.lines().take(text.lines().count() - 1) {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+        fs::write(&path, kept).expect("write");
+        let reopened = Store::open(&directory).expect("a shorter log still has a valid chain");
+        assert_ne!(reopened.head(), before, "the head shows the change");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_forged_derivation_with_a_valid_digest_fails_its_proof() {
+        // An attacker who recomputes the digests passes the chain check. Replay
+        // must still run the proof check on the derived record.
+        let directory = fresh("forged");
+        let store = Store::open(&directory).expect("open");
+        store
+            .append(&[
+                "rule",
+                "isa_transitive",
+                "isa_transitive is_a(X, Z) if is_a(X, Y), is_a(Y, Z)",
+                "test:1",
+            ])
+            .expect("append");
+        store
+            .append(&["fact", "is_a", "copper,metal", "test:2"])
+            .expect("append");
+        store
+            .append(&["fact", "is_a", "metal,conductor", "test:3"])
+            .expect("append");
+        store
+            .append(&[
+                "derived",
+                "is_a",
+                "copper,gold",
+                "isa_transitive",
+                "is_a(copper,metal);is_a(metal,conductor)",
+            ])
+            .expect("append");
+        let error = store
+            .load()
+            .err()
+            .unwrap_or_else(|| panic!("the forged proof is refused"));
+        assert!(error.contains("fails its proof"), "{error}");
+        let _ = fs::remove_dir_all(&directory);
     }
 }
