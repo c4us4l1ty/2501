@@ -18,6 +18,11 @@ use super::units::{dims_text, format_number, Dims};
 /// Largest relative disagreement between a law and an observation, as a fraction.
 pub const TOLERANCE: f64 = 0.01;
 
+/// Fewest observations that may admit a law. With one observation the constant
+/// is read from it and nothing checks it. With two, one agreement is a single
+/// coincidence away from a wrong law. Three give two independent checks.
+pub const MIN_EVIDENCE: usize = 3;
+
 /// True for a value that can enter a power law: finite and above zero.
 pub fn is_positive(value: f64) -> bool {
     value.is_finite() && value > 0.0
@@ -110,6 +115,12 @@ pub fn check_law(
     let (_, first) = evidence
         .first()
         .ok_or_else(|| "no observation measures all of these variables".to_owned())?;
+    if evidence.len() < MIN_EVIDENCE {
+        return Err(format!(
+            "needs at least {MIN_EVIDENCE} observations that measure all of these variables, but there are {}",
+            evidence.len()
+        ));
+    }
 
     let target_dims = first
         .values
@@ -194,26 +205,46 @@ mod tests {
         vec!["mass".to_owned(), "acceleration".to_owned()]
     }
 
+    /// Three observations that all satisfy force = mass * acceleration.
+    fn three_newton_observations() -> [Observation; 3] {
+        [
+            observation(10.0, 5.0, 50.0),
+            observation(2.0, 9.8, 19.6),
+            observation(4.0, 0.25, 1.0),
+        ]
+    }
+
     #[test]
     fn newton_second_is_admitted_with_unit_constant() {
-        let a = observation(10.0, 5.0, 50.0);
-        let b = observation(2.0, 9.8, 19.6);
-        let evidence = vec![("a", &a), ("b", &b)];
+        let [a, b, c] = three_newton_observations();
+        let evidence = vec![("a", &a), ("b", &b), ("c", &c)];
         assert!(check_law(&evidence, "force", &inputs(), &[1, 1], 1.0).is_ok());
     }
 
     #[test]
+    fn two_observations_are_not_enough_to_admit_a_law() {
+        let [a, b, _] = three_newton_observations();
+        let evidence = vec![("a", &a), ("b", &b)];
+        let reason = check_law(&evidence, "force", &inputs(), &[1, 1], 1.0).expect_err("refused");
+        assert!(
+            reason.starts_with("needs at least 3 observations"),
+            "{reason}"
+        );
+        assert!(reason.ends_with("there are 2"), "{reason}");
+    }
+
+    #[test]
     fn a_dimensionally_wrong_law_is_refused() {
-        let a = observation(10.0, 5.0, 50.0);
-        let evidence = vec![("a", &a)];
+        let [a, b, c] = three_newton_observations();
+        let evidence = vec![("a", &a), ("b", &b), ("c", &c)];
         let reason = check_law(&evidence, "force", &inputs(), &[-1, 1], 1.0).expect_err("refused");
         assert!(reason.starts_with("dimensions do not match"), "{reason}");
     }
 
     #[test]
     fn a_wrong_constant_beyond_tolerance_is_refused() {
-        let a = observation(10.0, 5.0, 50.0);
-        let evidence = vec![("a", &a)];
+        let [a, b, c] = three_newton_observations();
+        let evidence = vec![("a", &a), ("b", &b), ("c", &c)];
         let reason = check_law(&evidence, "force", &inputs(), &[1, 1], 2.0).expect_err("refused");
         assert!(reason.contains("beyond the tolerance"), "{reason}");
     }

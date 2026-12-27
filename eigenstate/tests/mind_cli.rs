@@ -387,7 +387,7 @@ fn wrong_claims_are_refused_and_only_the_true_law_is_admitted() {
         "{out}"
     );
     assert!(
-        out.contains("admitted: law force = 1 * mass^1 * acceleration^1 (evidence: a;b; largest disagreement 0.00%)"),
+        out.contains("admitted: law force = 1 * mass^1 * acceleration^1 (evidence: a;b;c; largest disagreement 0.00%)"),
         "{out}"
     );
     assert!(!out.contains("= 2 * mass"), "{out}");
@@ -440,7 +440,7 @@ fn no_admissible_candidate_is_a_valid_answer() {
     let out = text(&output);
     assert!(output.status.success(), "{out}");
     assert!(
-        out.contains("fit_no_law.es:10: law force ~ mass^1 * acceleration^1: observation a disagrees by 13.78%"),
+        out.contains("fit_no_law.es:11: law force ~ mass^1 * acceleration^1: observation a disagrees by 309.18%"),
         "{out}"
     );
     assert!(

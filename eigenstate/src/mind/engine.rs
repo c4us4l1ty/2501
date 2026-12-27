@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::fit::{check_law, describe_claim, law_key, Law};
+use super::fit::{check_law, describe_claim, law_key, Law, TOLERANCE};
 use super::knowledge::{arg_names, is_variable_name, Fact, Knowledge, Origin, RuleDef};
 use super::lang::{BinOp, Expr, Function, Stmt, Value};
 use super::logic::{self, Arg, Atom, Subst};
@@ -458,6 +458,24 @@ impl<'a> Machine<'a> {
             if admitted_constant.to_bits() == constant.to_bits() {
                 println!("unchanged: law {key} is already admitted");
                 return Ok(Value::Bool(true));
+            }
+            // A restated constant that agrees with the admitted one within the
+            // tolerance is the same law, written with less precision. It must
+            // still pass the gate on the observations. The admitted constant is
+            // kept, since it was the one that was checked.
+            let agrees =
+                (constant - admitted_constant).abs() <= TOLERANCE * admitted_constant.abs();
+            if agrees {
+                let mut vars = inputs.to_vec();
+                vars.push(target.to_owned());
+                let evidence = self.knowledge.observations_with(&vars);
+                if check_law(&evidence, target, inputs, exponents, constant).is_ok() {
+                    println!(
+                        "unchanged: law {key} is already admitted; the claim agrees with its constant {} within the tolerance",
+                        format_number(admitted_constant)
+                    );
+                    return Ok(Value::Bool(true));
+                }
             }
             let reason = format!(
                 "law {key} is already admitted with constant {}",

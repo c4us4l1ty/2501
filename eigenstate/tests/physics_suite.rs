@@ -129,6 +129,39 @@ const CASES: &[Case] = &[
             },
         ],
     },
+    // The true law stated with two observations is refused for the count. One
+    // agreement is a single coincidence away from a wrong law.
+    Case {
+        name: "too_few_observations",
+        steps: &[Step {
+            file: "too_few_observations.es",
+            exit: 1,
+            contains: &["needs at least 3 observations that measure all of these variables, but there are 2"],
+            lacks: &["admitted: law", "usable;"],
+        }],
+    },
+    // A restated constant within the tolerance is the same law and is kept as
+    // unchanged; a constant 20% away is refused. Both run on the same store.
+    Case {
+        name: "restated_constant",
+        steps: &[
+            Step {
+                file: "fit_kinetic.es",
+                exit: 0,
+                contains: &["admitted: law energy = 0.5 * mass^1 * speed^2"],
+                lacks: &[],
+            },
+            Step {
+                file: "restate_kinetic.es",
+                exit: 1,
+                contains: &[
+                    "unchanged: law energy ~ mass^1 * speed^2 is already admitted; the claim agrees with its constant 0.5 within the tolerance",
+                    "law energy ~ mass^1 * speed^2 is already admitted with constant 0.5",
+                ],
+                lacks: &["admitted: law"],
+            },
+        ],
+    },
     // The same law from noisy data, within about 0.8% per observation. Averaging
     // the implied constants recovers 0.5 and every observation agrees within the
     // tolerance. Trusting the first observation alone refuses the true law, so
