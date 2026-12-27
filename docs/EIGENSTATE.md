@@ -2,7 +2,7 @@
 
 **Design brief v0.1 · 2026-12-05 · First narrow Rust prototype exists; general compiler not implemented**
 
-This document establishes the immediate technical direction for Eigenstate. It narrows the wider Project 2501 vision into something that can be implemented, measured, criticized, and revised. A small Rust evaluator now exercises the thesis on one pinned Helicity kernel. It is a pilot, not evidence that a general compiler, optimizer, or performance advantage already exists.
+This document establishes the immediate technical direction for the orbit-lab portion of Eigenstate. The separate 2501 cognitive track is specified in [`2501-SUBSTRATE.md`](2501-SUBSTRATE.md). A small Rust evaluator now exercises the orbit-lab thesis on one pinned Helicity kernel. It is a pilot, not evidence that a general compiler, optimizer, or performance advantage already exists.
 
 ## 1. Thesis
 
@@ -62,9 +62,9 @@ This source snapshot does **not** implement the stated 4,000-light-year simulati
 
 Helicity's browser, WASM, WebGL2, and older-device constraints still make target profiles relevant. They do not imply that Eigenstate can bypass bandwidth, shader, browser, or hardware limits. GPU code generation is not part of this first vertical slice.
 
-## 5. Runtime change and the post-human direction
+## 5. Runtime change and governed evolution
 
-The long-range vision includes systems that change their own architecture and learning mechanisms. Eigenstate should approach this as an engineering problem before making claims about agency or consciousness.
+The 2501 learning and self-modification goals are engineering problems for the `.es` track. Eigenstate should approach them through explicit versions, isolated evaluation, and rollback before making claims about agency or consciousness.
 
 The initial safety boundary is:
 
@@ -141,4 +141,4 @@ The 4,000-light-year ambition remains a later test: the inspected source at the 
 
 **Milestone 0 — solver-space proof, not language spectacle: narrow pilot complete; evaluator expansion in progress.** The Rust runner parses one or more `.es` declarations, evaluates two pinned Helicity solvers per case, applies declared limits, and emits a versioned aggregate JSON report. Twenty-two tests pass locally on Rust 1.88.0; a two-case run yields four admissible candidate records, and a separate stricter run retains a passing universal-variable result beside a rejected Dormand–Prince result with a machine-readable reason. This demonstrates report aggregation, constraint-rejection retention, and a deliberately induced integrator no-progress result that leaves the peer candidate's evidence intact. It does not establish a general language, cross-platform reproducibility, or performance advantage.
 
-M2 covers typed input dispositions, multi-file evidence retention, and repeat-run report stability. A direct Rust-only control now targets the same pilot case; the immediate gate is checking its report against the Eigenstate report on the minimum toolchain, then assessing what the declaration/report workflow improves beyond parity. Keep the evaluator narrow until that comparison proves useful. The Helicity frame ladder is a candidate later workload only after its transformations and bounds are grounded in actual code. Preserve the broader Project 2501 AI direction as the research north star; do not mistake this evaluator for an autonomous or continually learning system. Publish failures as well as wins; do not advance to a formal optimizer, custom backend, runtime mutation, or GPU compilation merely because the first parser runs.
+M2 covers typed input dispositions, multi-file evidence retention, and repeat-run report stability. A direct Rust-only control now targets the same pilot case; the immediate gate is checking its report against the Eigenstate report on the minimum toolchain, then assessing what the declaration/report workflow improves beyond parity. Keep the evaluator narrow until that comparison proves useful. The Helicity frame ladder is a candidate later workload only after its transformations and bounds are grounded in actual code. Keep the orbit-lab scoped to its pilot; the separate 2501 `.es` track owns cognitive capabilities. Do not mistake this evaluator for an autonomous or continually learning system. Publish failures as well as wins; do not advance to a formal optimizer, custom backend, runtime mutation, or GPU compilation merely because the first parser runs.

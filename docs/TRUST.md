@@ -9,6 +9,8 @@ Only Rust code can admit a fact, a law, or a definition. The `.es` library propo
 | Guarantee | Enforced by | Evidence |
 | --- | --- | --- |
 | A derived fact is concluded by a named rule from premises that are already admitted, in body order | `verify_derivation` in `engine.rs`, called at admission and at log replay (`store.rs`) | `a_valid_proof_is_admitted`, `a_forged_conclusion_is_refused_and_leaves_no_trace`, `a_hand_edited_record_breaks_the_chain_on_restart`, `a_forged_derivation_with_a_valid_digest_fails_its_proof` |
+| A query answer and its premises refer to admitted facts | Kernel validation in `Statement::Query` (`mod.rs`) checks every grounded goal and premise before printing | `query_answers_must_refer_to_admitted_facts` |
+| Atom matching requires equal argument counts | `match_atom` in `logic.rs` rejects different arities before matching | `matching_rejects_different_arity` |
 | A forbidden atom is never derived | `verify_derivation` and replay | `forbidden_conclusions_are_refused_and_recorded` |
 | A given is not revised by restating it | `mod.rs`, the `given` arm | `given_conflict` physics case |
 | Every quantity, definition, observation, and law is dimension-checked | `units.rs`, `expr.rs`, `fit.rs` (`check_law`) | `unit_mismatch` and `unit_conversion` physics cases; fit refusals in `mind_cli` |

@@ -349,6 +349,40 @@ fn text(output: &Output) -> String {
 }
 
 #[test]
+fn query_answers_must_refer_to_admitted_facts() {
+    let store = fresh_store("fake-query");
+    let lib = std::env::temp_dir().join(format!(
+        "eigenstate-fake-query-lib-{}.es",
+        std::process::id()
+    ));
+    fs::write(
+        &lib,
+        "mind fake_query_lib\n\
+         def answers(goals)\n\
+           return [[[], []]]\n\
+         end\n\
+         end\n",
+    )
+    .expect("write fabricated query library");
+    let source = format!(
+        "mind fake_query\nuse \"{}\"\nquery has_property(copper)\nend\n",
+        lib.display()
+    );
+
+    let output = run_temp(&store, "fake-query", &source);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("unadmitted fact has_property(copper)"),
+        "{out}"
+    );
+    assert!(!out.contains("answer: has_property"), "{out}");
+
+    let _ = fs::remove_file(&lib);
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
 fn newton_is_recovered_from_observations_and_survives_restart() {
     let store = fresh_store("newton");
     let first = run(&store, &["examples/mind/newton_fit.es"]);

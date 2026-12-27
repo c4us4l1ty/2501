@@ -179,6 +179,9 @@ pub fn parse_rule(text: &str) -> Result<ParsedRule, String> {
 /// `None` if they conflict. A variable repeated inside one atom must bind to
 /// the same value everywhere.
 pub fn match_atom(pattern: &Atom, values: &[String], subst: &Subst) -> Option<Subst> {
+    if pattern.args.len() != values.len() {
+        return None;
+    }
     let mut bound = subst.clone();
     for (arg, value) in pattern.args.iter().zip(values) {
         match arg {
@@ -252,6 +255,13 @@ mod tests {
         let bound = match_atom(&pattern, &same, &Subst::new()).expect("matches");
         assert_eq!(bound.get("X").map(String::as_str), Some("a"));
         assert!(match_atom(&pattern, &different, &Subst::new()).is_none());
+    }
+
+    #[test]
+    fn matching_rejects_different_arity() {
+        let pattern = parse_atom("pair(X)").expect("parses");
+        let values = vec!["a".to_owned(), "b".to_owned()];
+        assert!(match_atom(&pattern, &values, &Subst::new()).is_none());
     }
 
     #[test]

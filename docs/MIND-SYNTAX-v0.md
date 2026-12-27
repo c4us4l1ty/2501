@@ -2,7 +2,7 @@
 
 **Status:** normative for `eigenstate mind` as implemented in `eigenstate/src/mind/`. This is the surface of the 2501 substrate. It is separate from [`SYNTAX-v0.1.md`](SYNTAX-v0.1.md), which covers the orbit-lab `.es` subset.
 
-The log header is `eigenstate-mind-log\tv0`. The header is bumped only when the log format changes incompatibly. Adding statements, as S1 did, does not change existing records. The header therefore stays `v0` while the surface is still changing, and the status above is the caveat.
+The current log header is `eigenstate-mind-log\tv1`. The header is bumped only when the log format changes incompatibly. Adding statements does not change existing records. The header therefore stays `v1` while the surface is still changing, and the status above is the caveat.
 
 Non-normative examples live in `eigenstate/examples/mind/`. The tests in `eigenstate/tests/mind_cli.rs` and the unit tests in `eigenstate/src/mind/` are the executable check.
 
@@ -84,6 +84,8 @@ An admitted law reports the largest disagreement among its observations, for exa
 **Rules.** The separator is a space, then `if`, then a space (`" if "`). Every head variable must appear in the body. This is the safety condition. It keeps the set of possible facts finite, because a rule can introduce no constant that is not already in some fact. Rule names are unique. A rule's text is fixed once admitted.
 
 **Forbidding is not negation.** `forbid` records an explicit constraint. It is not a fact, and the absence of a fact still means nothing. A given `fact` or a derived conclusion that matches a forbidden atom is refused. A `forbid` on an atom that is already admitted is refused.
+
+Query answers are checked by the Rust kernel before printing: every grounded goal and every cited premise must refer to an admitted fact. A library cannot manufacture an answer from an unadmitted fact.
 
 **Derive and query call the library.** `derive N` calls the admitted `derive_rounds(N)`, and `query` calls the admitted `answers(goals)`. Both are defined in `lib/reason.es`. If no library defines them, the statement is refused with a reason. `derive` reports one of two outcomes:
 

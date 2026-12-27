@@ -2,7 +2,7 @@
 
 **Status:** staged plan · **Current implementation:** orbit-lab v0 proof-of-concept · **No calendar estimates**
 
-This roadmap defines what “complete” means for Eigenstate without confusing a useful programming language with the much larger post-human vision in Project 2501. It is a sequence of evidence gates: a later stage starts only when the earlier one has demonstrated enough value to justify its cost.
+This roadmap defines what “complete” means for Eigenstate without confusing a useful programming language with the separate 2501 `.es` implementation track. It is a sequence of evidence gates: a later stage starts only when the earlier one has demonstrated enough value to justify its cost.
 
 ## North star
 
@@ -20,7 +20,7 @@ Completion is not “the compiler can rewrite itself” or “the language can e
 
 ## Application feedback and scope guard
 
-Helicity maintainers identified a useful future application: treat one entity's multiple scale/frame representations (for example, element set, integrated state, and catalogue row) as a bounded design space; make frame-boundary invariants and round-trip error explicit; emit ship-consumable evidence tied to a target profile and measurement; and compare measured objectives with a per-profile Pareto front. This is a candidate validation workload for Eigenstate, not a change to Project 2501's north star or a commitment to new syntax.
+Helicity maintainers identified a useful future application: treat one entity's multiple scale/frame representations (for example, element set, integrated state, and catalogue row) as a bounded design space; make frame-boundary invariants and round-trip error explicit; emit ship-consumable evidence tied to a target profile and measurement; and compare measured objectives with a per-profile Pareto front. This is a candidate validation workload for Eigenstate, not a change to the 2501 `.es` track or a commitment to new syntax.
 
 The order remains evidence-led: first establish whether Eigenstate adds value over direct Rust for the current pilot; then ground any frame-ladder experiment in transformations and workloads that actually exist in Helicity. Reports should explain the selected representation and its evidence without claiming general validity. Pareto analysis is appropriate only when objectives are measured and comparable within a named profile. No entity/affordance/event-bus DSL or GPU code generation is planned. Eigenstate remains a bounded design-space and evidence tool that may support the broader 2501 research direction; it does not itself deliver an autonomous, continually learning, self-modeling system.
 
@@ -142,14 +142,14 @@ Eigenstate v1 is complete when all of these are true:
 6. **Usability:** documented CLI, installation, tests, editor support, and compatibility policy.
 7. **Safety boundary:** no active self-rewriting; future evolution proceeds through isolated, reviewed, rollback-capable candidates.
 
-The larger post-human vision remains a research horizon. It does not block a useful v1, and a v1 release does not imply that the horizon has been achieved.
+Eigenstate v1 and the 2501 `.es` implementation are separate deliverables; neither implies that the other is complete. The 2501 learning paradigms remain design targets until their own exit evidence exists.
 
 ## Track S — Project 2501 substrate in `.es`
 
-**Status:** S0, S1, S2, and S3 (the in-house physics task suite) implemented (`eigenstate mind`), tested locally on Rust 1.88 and 1.85; CI on Rust 1.83 is recorded for each push in the commit history. Trusted base and threat model: [`TRUST.md`](TRUST.md), [`THREAT-MODEL.md`](THREAT-MODEL.md) · S1 and S2 reasoning in `.es` (owner decision: solver, rounds, and fitting in `lib/reason.es` and `lib/fit.es`) · **Design:** [`2501-SUBSTRATE.md`](2501-SUBSTRATE.md) · **Grammar:** [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md)
+**Status:** S0, S1, S2, and S3 (the in-house physics task suite) implemented (`eigenstate mind`), tested locally with Rust/Cargo 1.88.0 from `@rustbin` (108 tests passed); CI on Rust 1.83 is recorded for each push in the commit history. Trusted base and threat model: [`TRUST.md`](TRUST.md), [`THREAT-MODEL.md`](THREAT-MODEL.md) · S1 and S2 reasoning in `.es` (owner decision: solver, rounds, and fitting in `lib/reason.es` and `lib/fit.es`) · **Design:** [`2501-SUBSTRATE.md`](2501-SUBSTRATE.md) · **Grammar:** [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md)
 
-Project 2501 is written in the `.es` language; Rust only implements the toolchain. The track runs alongside the Eigenstate milestones and does not change their exit gates. Its stages (dimensioned knowledge, rules, hypotheses, the physics task suite, procedures as S3b, dialogue, consolidation, metacognition, and the puppet master) each require their own exit evidence before the next begins. The stage list is in [`2501-SUBSTRATE.md`](2501-SUBSTRATE.md) §5. Nothing in this track is a claim of consciousness.
+Project **2501** is written in Eigenstate (`.es`); **Rust is only the toolchain for building Eigenstate, not the implementation of 2501**. The track runs alongside the Eigenstate milestones and does not change their exit gates. Its stages (dimensioned knowledge, rules, hypotheses, the physics task suite, procedures as S3b, dialogue, consolidation, metacognition, and the puppet master) each require their own exit evidence before the next begins. The five learning paradigms are recorded as design targets in [`2501-SUBSTRATE.md`](2501-SUBSTRATE.md), not as features already implemented. The stage list is in §5 of that document. Nothing in this track is a claim of consciousness.
 
 ## Working order
 
-**Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work; the broader Project 2501 AI direction stays the north star, not an achieved capability.
+**Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work. The current 2501 implementation is the `.es` Track S, not a Rust cognitive module; before adding new learning engines, close the admission/replay and documentation issues, then specify and test the five learning paradigms through `.es` exit gates.

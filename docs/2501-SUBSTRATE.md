@@ -1,13 +1,27 @@
 # Project 2501 on Eigenstate: the substrate
 
-**Status:** S0, S1, S2, and S3 (the in-house physics task suite) implemented in `eigenstate/src/mind/`, with the reasoning and the fitting in `.es` as the owner chose. Checked locally with Rust 1.88.0 (`@rustbin`): `cargo fmt --check`, `clippy -D warnings`, and all tests. Clippy and tests were also run on Rust 1.85.0, the nearest toolchain available to the sandbox, which reproduced the one clippy failure of the 1.83 job (`let_and_return`, fixed). No 1.83 toolchain is published in the sandbox's package sources, so the Rust 1.83 minimum job is checked only in CI, whose result is recorded for each push in the commit history. The grammar is the contract in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md). This is not roadmap-committed beyond the Track S note in [`ROADMAP.md`](ROADMAP.md).
+**Status:** S0, S1, S2, and S3 (the in-house physics task suite) are implemented in `eigenstate/src/mind/`, with the reasoning and fitting in `.es`. The architecture is named **2501**: its capabilities are `.es` programs and libraries, while Rust is only the Eigenstate toolchain. Verified in this workspace with Rust/Cargo 1.88.0 from `@rustbin`: `cargo test --locked` passed all 108 tests. The grammar is the contract in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md). The staged plan is tracked in [`ROADMAP.md`](ROADMAP.md).
 
 ## 1. Position
 
 - **Project 2501 is written in `.es`.** Rust builds the `.es` toolchain. It does not implement cognitive modules. A 2501 capability is an `.es` program or library, and it is judged by running that program.
 - **This is not artificial consciousness, and nothing here claims it.** The first target is narrow: a program that admits and refuses knowledge, derives answers with dimensional checks, and keeps its state across restarts.
-- **No neural networks, no backpropagation, and no LLM in the loop.** Language input, when it arrives, will be a controlled grammar that is measured on its own.
+- **No neural network or LLM is required as the substrate.** Backpropagation is a powerful optimization method, not the only possible adaptive mechanism. The current implementation does not use one; any future hybrid component must be represented and evaluated through Eigenstate rather than hidden in Rust. Language input, when it arrives, will be a controlled grammar measured on its own.
 - **The puppet master is a stage, not a premise.** It is described in §5 as a program that operates the substrate. It is reached only after the gate in §3 has been shown to discriminate between good and bad knowledge.
+
+### Five learning paradigms (2501 design targets)
+
+2501 investigates a **hybrid of five learning paradigms**, combined rather than reduced to one update rule. These are Eigenstate-level design targets, not claims that all five engines already exist:
+
+| Paradigm | Role in 2501 | Current status |
+| --- | --- | --- |
+| **Local synaptic plasticity** | Hebbian and spike-timing-dependent local updates, where useful | Not implemented |
+| **Predictive coding** | Prediction-error-driven updates of hierarchical internal representations | Not implemented |
+| **Bayesian learning** | Hypotheses carrying confidence that evidence can update | Not implemented; the current fitter is a deterministic tolerance gate, not Bayesian inference |
+| **Evolutionary optimization** | Isolated evaluation of alternative cognitive structures and representations | Not implemented; belongs in the governed candidate-evaluation track |
+| **Program induction** | Construction and testing of reusable `.es` rules and procedures | Partial prototype: definitions, rules, and power-law fitting; not general program induction |
+
+Local learning rules do not automatically provide the capabilities of backpropagation. **Credit assignment, stability, scaling, and efficient representation learning remain difficult research problems.** Each paradigm therefore needs its own `.es` owner, tests, resource bounds, and exit evidence. Rust must not become a hidden home for 2501 learning modules.
 
 ## 2. Decisions taken on the open questions
 
@@ -20,7 +34,7 @@ The repository owner delegated these, so they are recorded here and can be overt
 | Relation to Eigenstate | `eigenstate mind` is a new mode of the same toolchain. The orbit-lab default path is unchanged. | Keeps the evidence pilot's CI and reports intact. |
 | Neural material in `Brainstrom/IDEA.md` | Kept as the historical record. It is not the substrate. The file is not edited. | Changing the original vision is the owner's call. |
 | Evidence discipline | Every stage has an independently derived expected result, and the tests check it. | Same falsifiability rule as the orbit-lab baseline. |
-| Language input | Controlled grammar only, measured separately. | Keeps the non-neural constraint honest. |
+| Language input | Controlled grammar only, measured separately. | Keeps the input boundary explicit. |
 | Where does reasoning live? | **In `.es` libraries.** The Rust toolchain only implements the language: parsing, evaluation, units, the gate, and the log. Rules, inference, hypothesis fitting, and procedures are `.es` code. | Owner decision (2026-12-27). Keeps 2501 an `.es` artefact rather than a Rust program with an `.es` skin. |
 | **S1 kernel split (decided 2026-12-27)** | Rust provides only: the evaluator for the reasoning language, the builtins `facts`, `rules`, `match`, `apply`, `admit`, `observations`, `admit_law`, `pow`, and list helpers, and the admission gates. The gates check each proof (S1) and each law against its observations within the fixed 1% tolerance (S2). The solver (`solve`), the derivation rounds (`round`, `derive_rounds`), and the query engine (`answers`) are `.es`, in `lib/reason.es`. The hypothesis search (`fit_laws`) is `.es`, in `lib/fit.es`. | The owner chose this over keeping the solver in Rust. The gate re-checks every proof itself, so a faulty library can waste rounds but cannot admit a fact that does not follow from admitted premises by an admitted rule. Recorded in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md) §4 and §6. |
 
@@ -84,7 +98,7 @@ Units are a small table: `kg g m km s min N J W`. Unit expressions use `*`, `/`,
 
 Expressions contain names, dimensionless numbers, `+ - * /`, parentheses, and integer powers from 0 to 12. Literals with units appear only in `given` and `revise`, so every unit enters at one checked point.
 
-**The log.** Each run appends to `<store>/events.log`, which is tab-separated and begins with `eigenstate-mind-log	v0`. Admitted records are `given`, `revise`, and `define`, each with provenance. Refused records are `refused`, with the statement and the reason. Refusals are never replayed into state.
+**The log.** Each run appends to `<store>/events.log`, which is tab-separated and begins with `eigenstate-mind-log	v1`. Admitted records are `given`, `revise`, and `define`, each with provenance. Refused records are `refused`, with the statement and the reason. Refusals are never replayed into state.
 
 **CLI.** `eigenstate mind [--store DIR] PROGRAM.es...` runs the programs in order against one store. The default store is `.eigenstate-mind/` in the current directory. Any refusal makes the exit code 1, after all output has been printed.
 
@@ -112,7 +126,7 @@ The puppet master is S7. It is the point where the system starts to operate itse
 
 - That the Rust 1.83 minimum job passes until CI says so. Local checks use Rust 1.88.
 - That the `.es` syntax is stable. It is versioned in the log header and will change.
-- That any stage above S1 exists.
+- That any stage above S3 exists.
 - That the `.es` reasoning language is complete or fast. It is a small interpreter, and the solver scans all facts for each goal.
 - That the fitter finds a law outside integer power laws with exponents from -2 to 2, or that it finds one from noisy data. A noisy first observation can hide a true law, and the result is then "no admissible candidate".
 - That one measurement is robust. A single observation outside 1% retires a law, with no statistics. That is a policy, and it is recorded.
