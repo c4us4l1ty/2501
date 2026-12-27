@@ -390,6 +390,10 @@ fn wrong_claims_are_refused_and_only_the_true_law_is_admitted() {
         out.contains("admitted: law force = 1 * mass^1 * acceleration^1 (evidence: a;b;c; largest disagreement 0.00%)"),
         "{out}"
     );
+    assert!(
+        out.contains("basis: tested within 1% on 3 observation(s)"),
+        "{out}"
+    );
     assert!(!out.contains("= 2 * mass"), "{out}");
     let laws: Vec<&str> = out
         .lines()
@@ -406,6 +410,10 @@ fn falsifying_observation_retires_a_law_on_record_across_restart() {
     assert!(first.status.success(), "{first_out}");
     assert!(
         first_out.contains("contradicted: law force ~ mass^1 * acceleration^1 by observation c: observation c disagrees by 66.67%"),
+        "{first_out}"
+    );
+    assert!(
+        first_out.contains("admitted: law force = 1 * mass^1 * acceleration^1 (evidence: a;b;d; largest disagreement 0.00%)"),
         "{first_out}"
     );
     assert!(
