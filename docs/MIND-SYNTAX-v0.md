@@ -42,6 +42,27 @@ Atoms are written `pred` or `pred(t1, t2, ...)`. Arguments are variables or cons
 
 Expressions contain names, dimensionless numbers, `+ - * /`, parentheses, and integer powers from 0 to 12.
 
+### Observations and laws (S2)
+
+| Statement | Meaning |
+| --- | --- |
+| `observe <id>: <name> = <number> <unit>, <name> = <number> <unit>, ...` | Admit measured values under a unique id. Every value must be positive, and each name must keep the dimensions it had in earlier observations. |
+| `fit <target> from <name>, <name>, ...` | Ask the admitted `fit_laws` (in `lib/fit.es`) for power laws `target = constant * name^e * ...` that fit the observations. It reports either `N law(s) accepted` or `no admissible candidate`. |
+| `claim <target> from <name>^<e>, ... constant <number>` | State one power law and send it to the gate. A wrong claim is refused. |
+| `laws` | List the admitted laws, each marked `usable` or `contradicted by <id>`, with its evidence and provenance. |
+
+**Gate for a law.** A law is admitted only if all of these hold, checked in Rust against every observation that measures all of its variables:
+
+1. The constant is a positive, finite number.
+2. The dimensions balance: the target's dimensions equal the product of the inputs' dimensions raised to their exponents.
+3. Every such observation agrees within 1%, a tolerance fixed by the kernel.
+
+The exponents are integers from -2 to 2. A law's identity is its target, inputs, and exponents. Its constant is part of the claim, so the same exponents with a different constant are refused.
+
+**Observations are data.** An observation that is well formed is always admitted. It may contradict a law. A new observation that falsifies a usable law marks that law `contradicted`, and the marking is recorded. A contradicted law stays on record, is not usable, and cannot be admitted again. An observation id is never revised: a repeat with the same values is `unchanged`, and a different one is refused.
+
+**Fitting.** `lib/fit.es` tries each exponent vector in a fixed order. For each, it takes the constant from the first observation that measures all the variables, and offers the claim to the gate. A refused candidate is recorded, which is the negative knowledge. Those refusals do not make the run exit 1, because a search is expected to reject most of its candidates. A `claim` refusal does exit 1.
+
 ### Relations and inference
 
 | Statement | Meaning |
@@ -97,9 +118,9 @@ end
 | `for name in <expr>` ... `end` | Repeat for each item of a list. The name is bound in this call. |
 | `<expr>` | Evaluate for effect, such as `admit(...)`. |
 
-**Expressions.** Text in double quotes is a symbol. Integers are written in plain digits. `true`, `false`, and `none` are literals. `[a, b]` is a list, and `name(args)` is a call. The operators are `not` (applied first), `+` on two integers, the comparisons `==` and `!=` on any two values, and `and` / `or` on booleans. Comparison binds tighter than `and`, which binds tighter than `or`. Parentheses group.
+**Expressions.** Text in double quotes is a symbol. Integers are written in plain digits. `true`, `false`, and `none` are literals. `[a, b]` is a list, and `name(args)` is a call. The operators are `not` (applied first), `+ - * /`, the comparisons `==` and `!=` on any two values, and `and` / `or` on booleans. `+ - *` on two integers give an integer. `/` always gives a number, and mixing a number with an integer gives a number. Division by zero is a runtime error. Multiplication binds tighter than addition, and comparison binds tighter than `and`, which binds tighter than `or`. Parentheses group. A number has a decimal point with a digit after it, as in `1.0`.
 
-**Values.** A symbol, an integer, a boolean, `none`, or a list. A term is a list of symbols: the predicate, then the arguments. A variable, in a term given to `match` or `apply`, is a symbol whose first letter is uppercase. A substitution is a list of `["Variable", "value"]` pairs.
+**Values.** A symbol, an integer, a number, a boolean, `none`, or a list. A term is a list of symbols: the predicate, then the arguments. A variable, in a term given to `match` or `apply`, is a symbol whose first letter is uppercase. A substitution is a list of `["Variable", "value"]` pairs.
 
 **Builtins.** A definition cannot use a builtin's name.
 
@@ -111,6 +132,9 @@ end
 | `apply(term, subst)` | Replace bound variables in a term. |
 | `admit(term, rule, premises)` | Offer a derived fact to the gate. Returns `"admitted"`, `"known"` (already admitted), or `"refused"`. |
 | `range(n)` | `[0, ..., n-1]`, for `n` up to 100000. |
+| `pow(number, k)` | A number raised to an integer power from -16 to 16. |
+| `observations(names)` | Each observation that measures every name, as `[id, [[name, value], ...]]`, with values in SI units. |
+| `admit_law(target, inputs, exponents, constant)` | Offer a law to the gate. Returns `true` if the law is admitted or already admitted with this constant, and `false` if it is refused. |
 | `len(list)`, `item(list, i)`, `tail(list)` | List size, indexed item (from 0), and everything after the first item. |
 | `append(list, x)`, `concat(a, b)` | Add one item, or join two lists. |
 
@@ -124,7 +148,7 @@ end
 
 A statement is admitted, or it is refused with a reason. Admitted statements are written to the log. Refused statements are also written, as `refused` records. The process exits 1 if any statement was refused. Refusals are never replayed into state.
 
-Re-stating an admitted fact, rule, forbid, or definition is reported as `unchanged`. It is not an error.
+Re-stating an admitted fact, rule, forbid, definition, or observation is reported as `unchanged`. It is not an error. A `claim` or `observe` that is refused exits 1. A `fit` that finds no admissible law exits 0, because the answer is valid.
 
 ## 6. The admission gate
 
@@ -153,6 +177,9 @@ A candidate that fails any check is refused with its reason. A candidate that is
 | `rule` | name, rule text, provenance | yes |
 | `def` | name, escaped definition text, provenance | yes |
 | `derived` | predicate, arguments, rule name, premise keys joined by `;` | yes |
+| `observe` | id, escaped measurement text, provenance | yes |
+| `law` | key, target, inputs, exponents, constant, evidence ids, provenance | yes; re-checked against its cited evidence |
+| `contradicted` | law key, observation id, provenance | yes |
 | `refused` | provenance, statement text, reason | no |
 
 Provenance is `path:line`. The escaped definition text stores newlines and tabs as `\n` and `\t`, and backslashes as `\\`. Replay re-checks every constraint. A log that admits a forbidden atom, or a derived fact without its premises, is rejected at load.
@@ -163,4 +190,4 @@ Each derived fact stores its rule name and the keys of its premises, in goal ord
 
 ## 9. Not in v0
 
-Quoted text inside atoms, arithmetic in atoms, negation as failure, procedures beyond definitions, hypotheses, and any input language. Those belong to later stages in [`2501-SUBSTRATE.md`](2501-SUBSTRATE.md) §5.
+Quoted text inside atoms, arithmetic in atoms, negation as failure, procedures beyond definitions, and any input language. Laws beyond integer power laws with exponents from -2 to 2, noise models, and retraction by revision are also not in v0. The later stages are in [`2501-SUBSTRATE.md`](2501-SUBSTRATE.md) §5.

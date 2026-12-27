@@ -305,3 +305,169 @@ fn definitions_are_admitted_once_and_builtins_are_protected() {
     let _ = fs::remove_file(&program);
     let _ = fs::remove_dir_all(&store);
 }
+
+fn fresh_store(name: &str) -> PathBuf {
+    let store = std::env::temp_dir().join(format!("eigenstate-fit-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&store);
+    store
+}
+
+/// Runs a program written to a temporary file, so a test can state its own
+/// statements. The file name carries the process id.
+fn run_temp(store: &Path, name: &str, source: &str) -> Output {
+    let path = std::env::temp_dir().join(format!("eigenstate-{name}-{}.es", std::process::id()));
+    fs::write(&path, source).expect("write temp program");
+    Command::new(env!("CARGO_BIN_EXE_eigenstate-orbit-lab"))
+        .arg("mind")
+        .arg("--store")
+        .arg(store)
+        .arg(&path)
+        .output()
+        .expect("run eigenstate mind")
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+#[test]
+fn newton_is_recovered_from_observations_and_survives_restart() {
+    let store = fresh_store("newton");
+    let first = run(&store, &["examples/mind/newton_fit.es"]);
+    let first_out = text(&first);
+    assert!(first.status.success(), "{first_out}");
+    assert!(
+        first_out.contains("admitted: law force = 1 * mass^1 * acceleration^1 (evidence: a;b;c)"),
+        "{first_out}"
+    );
+    assert!(
+        first_out.contains("fit force from mass, acceleration: 1 law(s) accepted"),
+        "{first_out}"
+    );
+    // The fitted law is read back from the log by a process that states no fit.
+    let reader = run_temp(&store, "fit-laws", "mind fit_laws\nlaws\nend\n");
+    let reader_out = text(&reader);
+    assert!(reader.status.success(), "{reader_out}");
+    assert!(
+        reader_out.contains("law force ~ mass^1 * acceleration^1: force = 1 * mass^1 * acceleration^1 (usable; evidence: a, b, c"),
+        "{reader_out}"
+    );
+}
+
+#[test]
+fn wrong_claims_are_refused_and_only_the_true_law_is_admitted() {
+    let store = fresh_store("wrong");
+    let output = run(&store, &["examples/mind/fit_wrong_law.es"]);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("law force ~ mass^1 * acceleration^1: observation a disagrees by 100.00%"),
+        "{out}"
+    );
+    assert!(
+        out.contains("law force ~ mass^1 * acceleration^-1: dimensions do not match"),
+        "{out}"
+    );
+    assert!(
+        out.contains("admitted: law force = 1 * mass^1 * acceleration^1 (evidence: a;b)"),
+        "{out}"
+    );
+    assert!(!out.contains("= 2 * mass"), "{out}");
+    let laws: Vec<&str> = out
+        .lines()
+        .filter(|line| line.starts_with("law "))
+        .collect();
+    assert_eq!(laws.len(), 1, "{out}");
+}
+
+#[test]
+fn falsifying_observation_retires_a_law_on_record_across_restart() {
+    let store = fresh_store("retired");
+    let first = run(&store, &["examples/mind/fit_contradiction.es"]);
+    let first_out = text(&first);
+    assert!(first.status.success(), "{first_out}");
+    assert!(
+        first_out.contains("contradicted: law force ~ mass^1 * acceleration^1 by observation c: observation c disagrees by 66.67%"),
+        "{first_out}"
+    );
+    assert!(
+        first_out.contains("(contradicted by c; from"),
+        "{first_out}"
+    );
+
+    // A fresh process sees the retirement in the log.
+    let reader = run_temp(&store, "retired-laws", "mind retired\nlaws\nend\n");
+    let reader_out = text(&reader);
+    assert!(reader.status.success(), "{reader_out}");
+    assert!(reader_out.contains("(contradicted by c"), "{reader_out}");
+    assert!(!reader_out.contains("(usable"), "{reader_out}");
+
+    // Fitting again cannot readmit the retired law.
+    let again = run(&store, &["examples/mind/fit_contradiction.es"]);
+    let again_out = text(&again);
+    assert!(
+        again_out.contains("was contradicted by observation c and is not admitted again"),
+        "{again_out}"
+    );
+    assert!(
+        again_out.contains("fit force from mass, acceleration: no admissible candidate"),
+        "{again_out}"
+    );
+}
+
+#[test]
+fn no_admissible_candidate_is_a_valid_answer() {
+    let store = fresh_store("nolaw");
+    let output = run(&store, &["examples/mind/fit_no_law.es"]);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert!(
+        out.contains("fit_no_law.es:10: law force ~ mass^1 * acceleration^1: observation b disagrees by 21.60%"),
+        "{out}"
+    );
+    assert!(
+        out.contains("fit force from mass, acceleration: no admissible candidate"),
+        "{out}"
+    );
+    assert!(
+        out.contains("fit force from mass: no admissible candidate"),
+        "{out}"
+    );
+    assert!(out.contains("laws: none admitted"), "{out}");
+}
+
+#[test]
+fn bad_observations_are_refused_and_never_revised() {
+    let store = fresh_store("badobs");
+    let output = run_temp(
+        &store,
+        "bad-observations",
+        "mind bad_observations\n\
+         observe a: mass = 10 kg, acceleration = 5 m/s^2, force = 50 N\n\
+         observe z: mass = 0 kg, acceleration = 5 m/s^2, force = 50 N\n\
+         observe d: mass = 10 s, acceleration = 5 m/s^2, force = 50 N\n\
+         observe a: mass = 1 kg, acceleration = 1 m/s^2, force = 1 N\n\
+         end\n",
+    );
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("mass must be positive, but the observation gives 0 kg"),
+        "{out}"
+    );
+    assert!(
+        out.contains("mass has dimensions kg in earlier observations but s here"),
+        "{out}"
+    );
+    assert!(
+        out.contains("observation a is already recorded; observations are not revised"),
+        "{out}"
+    );
+    assert!(out.contains("admitted: observe a"), "{out}");
+    assert!(!out.contains("admitted: observe z"), "{out}");
+    assert!(!out.contains("admitted: observe d"), "{out}");
+}

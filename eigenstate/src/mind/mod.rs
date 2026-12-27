@@ -17,6 +17,7 @@
 
 pub mod engine;
 pub mod expr;
+pub mod fit;
 pub mod knowledge;
 pub mod lang;
 pub mod logic;
@@ -29,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use engine::{answer_text, answers_from, derive_outcome, goals_value, refuse, Machine};
+use fit::{check_law, describe_claim, Measured, Observation};
 use knowledge::{Belief, Definition, Fact, Knowledge, Origin, RuleDef};
 use lang::{parse_function, strip_comment, Function, Value};
 use logic::{Arg, Atom};
@@ -36,9 +38,9 @@ use store::Store;
 use units::{dims_text, format_number, is_unit_name, parse_magnitude, parse_unit_expr};
 
 const DEFAULT_STORE: &str = ".eigenstate-mind";
-const KEYWORDS: [&str; 13] = [
+const KEYWORDS: [&str; 17] = [
     "mind", "given", "revise", "define", "ask", "end", "fact", "rule", "query", "derive", "use",
-    "forbid", "explain",
+    "forbid", "explain", "observe", "fit", "claim", "laws",
 ];
 const MAX_DERIVE_BUDGET: usize = 1000;
 const MAX_USE_DEPTH: usize = 8;
@@ -78,6 +80,21 @@ enum Statement {
     Derive {
         budget: usize,
     },
+    Observe {
+        id: String,
+        source: String,
+    },
+    Fit {
+        target: String,
+        inputs: Vec<String>,
+    },
+    Claim {
+        target: String,
+        inputs: Vec<String>,
+        exponents: Vec<i32>,
+        constant: f64,
+    },
+    Laws,
     Def {
         name: String,
         source: String,
@@ -341,6 +358,69 @@ fn parse_statement(keyword: &str, rest: &str) -> Result<Statement, String> {
                 body: parsed.body,
             })
         }
+        "observe" => {
+            let (id, source) = rest.split_once(':').ok_or_else(|| {
+                "expected 'observe <id>: <name> = <number> <unit>, ...'".to_owned()
+            })?;
+            let id = checked_name(id.trim())?;
+            let source = source.trim();
+            parse_measurements(source)?;
+            Ok(Statement::Observe {
+                id,
+                source: source.to_owned(),
+            })
+        }
+        "fit" => {
+            let (target, inputs) = rest
+                .split_once(" from ")
+                .ok_or_else(|| "expected 'fit <target> from <name>, <name>'".to_owned())?;
+            let target = checked_name(target.trim())?;
+            let inputs = checked_names(inputs)?;
+            Ok(Statement::Fit { target, inputs })
+        }
+        "claim" => {
+            let (head, constant) = rest.rsplit_once(" constant ").ok_or_else(|| {
+                "expected 'claim <target> from <name>^<n>, ... constant <number>'".to_owned()
+            })?;
+            let (target, factors) = head
+                .split_once(" from ")
+                .ok_or_else(|| "expected 'claim <target> from <name>^<n>, ...'".to_owned())?;
+            let target = checked_name(target.trim())?;
+            let mut inputs = Vec::new();
+            let mut exponents = Vec::new();
+            for factor in factors.split(',') {
+                let (name, exponent) = factor.trim().split_once('^').ok_or_else(|| {
+                    format!(
+                        "'{}' needs an integer exponent, as in mass^1",
+                        factor.trim()
+                    )
+                })?;
+                inputs.push(checked_name(name.trim())?);
+                exponents.push(
+                    exponent
+                        .trim()
+                        .parse::<i32>()
+                        .map_err(|_| format!("'{}' is not an integer exponent", exponent.trim()))?,
+                );
+            }
+            let constant_text = constant.trim();
+            let constant: f64 = constant_text
+                .parse()
+                .map_err(|_| format!("'{constant_text}' is not a number"))?;
+            reject_repeats(&inputs)?;
+            Ok(Statement::Claim {
+                target,
+                inputs,
+                exponents,
+                constant,
+            })
+        }
+        "laws" => {
+            if !rest.is_empty() {
+                return Err("'laws' takes no arguments".to_owned());
+            }
+            Ok(Statement::Laws)
+        }
         "query" => Ok(Statement::Query {
             goals: logic::parse_conjunction(rest)?,
         }),
@@ -384,6 +464,61 @@ fn parse_statement(keyword: &str, rest: &str) -> Result<Statement, String> {
         }
         other => Err(format!("unknown statement '{other}'")),
     }
+}
+
+/// Parses `name = number unit, name = number unit, ...` into measured values.
+/// Each name may appear once, and every value is checked to parse.
+fn parse_measurements(
+    source: &str,
+) -> Result<std::collections::BTreeMap<String, Measured>, String> {
+    let mut values = std::collections::BTreeMap::new();
+    for part in source.split(',') {
+        let (name, value) = split_assignment(part.trim())?;
+        let (number, unit) = split_value(value)?;
+        let magnitude = parse_magnitude(number)?;
+        let unit = parse_unit_expr(unit)?;
+        if values.contains_key(&name) {
+            return Err(format!("{name} is measured twice in one observation"));
+        }
+        values.insert(
+            name,
+            Measured {
+                number: magnitude,
+                unit_text: unit.text,
+                si: magnitude * unit.scale,
+                dims: unit.dims,
+            },
+        );
+    }
+    if values.is_empty() {
+        return Err("an observation needs at least one measurement".to_owned());
+    }
+    Ok(values)
+}
+
+fn parse_observation(source: &str, provenance: &str) -> Result<Observation, String> {
+    Ok(Observation {
+        provenance: provenance.to_owned(),
+        values: parse_measurements(source)?,
+    })
+}
+
+fn checked_names(text: &str) -> Result<Vec<String>, String> {
+    let names = text
+        .split(',')
+        .map(|name| checked_name(name.trim()))
+        .collect::<Result<Vec<String>, String>>()?;
+    reject_repeats(&names)?;
+    Ok(names)
+}
+
+fn reject_repeats(names: &[String]) -> Result<(), String> {
+    for (index, name) in names.iter().enumerate() {
+        if names[..index].contains(name) {
+            return Err(format!("{name} is listed twice"));
+        }
+    }
+    Ok(())
 }
 
 fn split_assignment(rest: &str) -> Result<(String, &str), String> {
@@ -497,6 +632,147 @@ fn execute(
             ])?;
             *knowledge = tentative;
             println!("admitted: revise {name} = {number} {unit}");
+            Ok(false)
+        }
+
+        Statement::Observe { id, source } => {
+            let observation = match parse_observation(source, provenance) {
+                Ok(observation) => observation,
+                Err(reason) => return refuse(store, provenance, raw, &reason),
+            };
+            if let Some(existing) = knowledge.observation(id) {
+                if existing.same_values(&observation) {
+                    println!("unchanged: observation {id} is already recorded");
+                    return Ok(false);
+                }
+                let reason =
+                    format!("observation {id} is already recorded; observations are not revised");
+                return refuse(store, provenance, raw, &reason);
+            }
+            for (var, measured) in &observation.values {
+                if !(measured.si.is_finite() && measured.si > 0.0) {
+                    let reason = format!(
+                        "{var} must be positive, but the observation gives {} {}",
+                        format_number(measured.number),
+                        measured.unit_text
+                    );
+                    return refuse(store, provenance, raw, &reason);
+                }
+                if let Some(dims) = knowledge.dims_of(var) {
+                    if dims != measured.dims {
+                        let reason = format!(
+                            "{var} has dimensions {} in earlier observations but {} here",
+                            dims_text(dims),
+                            dims_text(measured.dims)
+                        );
+                        return refuse(store, provenance, raw, &reason);
+                    }
+                }
+            }
+            let vars: Vec<String> = observation.values.keys().cloned().collect();
+            store.append(&[
+                "observe",
+                id.as_str(),
+                store::escape(source).as_str(),
+                provenance,
+            ])?;
+            println!(
+                "admitted: observe {id} ({}) at {}",
+                vars.join(", "),
+                observation.provenance
+            );
+            knowledge.insert_observation(id, observation);
+            // Observations are data and are always admitted. A new one that
+            // falsifies a usable law retires that law, on record.
+            for (key, law) in knowledge.laws_over(&vars) {
+                let mut law_vars = law.inputs.clone();
+                law_vars.push(law.target.clone());
+                let evidence = knowledge.observations_with(&law_vars);
+                if let Err(reason) = check_law(
+                    &evidence,
+                    &law.target,
+                    &law.inputs,
+                    &law.exponents,
+                    law.constant,
+                ) {
+                    store.append(&["contradicted", key.as_str(), id.as_str(), provenance])?;
+                    println!("contradicted: law {key} by observation {id}: {reason}");
+                    knowledge.contradict(&key, id)?;
+                }
+            }
+            Ok(false)
+        }
+
+        Statement::Fit { target, inputs } => {
+            let accepted = {
+                let mut machine = Machine::new(knowledge, store, provenance, raw);
+                if !machine.has_function("fit_laws") {
+                    return refuse(
+                        store,
+                        provenance,
+                        raw,
+                        "no fitting engine is admitted; use lib/fit.es",
+                    );
+                }
+                let names =
+                    Value::List(inputs.iter().map(|name| Value::Sym(name.clone())).collect());
+                let value = machine.call("fit_laws", vec![Value::Sym(target.clone()), names])?;
+                let accepted = match value {
+                    Value::Int(count) => count,
+                    other => {
+                        return Err(format!(
+                            "fit_laws must return a count, not {}",
+                            other.kind()
+                        ))
+                    }
+                };
+                accepted
+            };
+            // Refused candidates are the search's negative knowledge, not errors,
+            // so a fit never makes the run exit 1.
+            let from = inputs.join(", ");
+            if accepted == 0 {
+                println!("fit {target} from {from}: no admissible candidate");
+            } else {
+                println!("fit {target} from {from}: {accepted} law(s) accepted");
+            }
+            Ok(false)
+        }
+
+        Statement::Claim {
+            target,
+            inputs,
+            exponents,
+            constant,
+        } => {
+            let refusals = {
+                let mut machine = Machine::new(knowledge, store, provenance, raw);
+                machine.admit_law(target, inputs, exponents, *constant)?;
+                machine.refusal_count()
+            };
+            Ok(refusals > 0)
+        }
+
+        Statement::Laws => {
+            let laws = knowledge.laws();
+            if laws.is_empty() {
+                println!("laws: none admitted");
+            }
+            for (key, law) in laws {
+                let description =
+                    describe_claim(&law.target, &law.inputs, &law.exponents, law.constant);
+                let evidence = law.evidence.join(", ");
+                match &law.contradicted {
+                    None => println!(
+                        "law {key}: {description} (usable; evidence: {evidence}; from {})",
+                        law.provenance
+                    ),
+                    Some(observation) => println!(
+                        "law {key}: {description} (contradicted by {observation}; from {})",
+                        law.provenance
+                    ),
+                }
+            }
             Ok(false)
         }
 

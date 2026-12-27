@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::expr;
+use super::fit::{check_law, law_key, Law, Observation};
 use super::knowledge::{Belief, Definition, Fact, Knowledge, Origin, RuleDef};
 use super::lang;
 use super::logic;
@@ -167,6 +168,59 @@ fn replay_record(knowledge: &mut Knowledge, line: &str) -> Result<(), String> {
             knowledge.forbid(&key, provenance);
             Ok(())
         }
+        ["observe", id, escaped, provenance] => {
+            let source = unescape(escaped)?;
+            let observation = super::parse_observation(&source, provenance)?;
+            knowledge.insert_observation(id, observation);
+            Ok(())
+        }
+        ["law", key, target, inputs_csv, exponents_csv, constant, evidence_csv, provenance] => {
+            let inputs = args_from_csv(inputs_csv);
+            let exponents = exponents_csv
+                .split(',')
+                .filter(|text| !text.is_empty())
+                .map(|text| {
+                    text.parse::<i32>()
+                        .map_err(|_| format!("law {key} has a bad exponent '{text}'"))
+                })
+                .collect::<Result<Vec<i32>, String>>()?;
+            let constant: f64 = constant
+                .parse()
+                .map_err(|_| format!("law {key} has a bad constant '{constant}'"))?;
+            let evidence: Vec<String> = evidence_csv
+                .split(';')
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if law_key(target, &inputs, &exponents) != *key {
+                return Err(format!("law record {key} does not match its claim"));
+            }
+            {
+                let mut cited = Vec::new();
+                for id in &evidence {
+                    let observation: &Observation = knowledge
+                        .observation(id)
+                        .ok_or_else(|| format!("law {key} cites unknown observation {id}"))?;
+                    cited.push((id.as_str(), observation));
+                }
+                check_law(&cited, target, &inputs, &exponents, constant)
+                    .map_err(|reason| format!("law {key} fails its own evidence: {reason}"))?;
+            }
+            knowledge.insert_law(
+                key,
+                Law {
+                    target: (*target).to_owned(),
+                    inputs,
+                    exponents,
+                    constant,
+                    evidence,
+                    provenance: (*provenance).to_owned(),
+                    contradicted: None,
+                },
+            );
+            Ok(())
+        }
+        ["contradicted", key, observation, _provenance] => knowledge.contradict(key, observation),
         ["fact", pred, csv, provenance] => {
             let args = args_from_csv(csv);
             let key = logic::key(pred, &args);

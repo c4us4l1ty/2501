@@ -11,6 +11,7 @@
 pub enum Value {
     Sym(String),
     Int(i64),
+    Num(f64),
     Bool(bool),
     None,
     List(Vec<Value>),
@@ -21,6 +22,7 @@ impl Value {
         match self {
             Value::Sym(_) => "a symbol",
             Value::Int(_) => "an integer",
+            Value::Num(_) => "a number",
             Value::Bool(_) => "a boolean",
             Value::None => "none",
             Value::List(_) => "a list",
@@ -35,6 +37,9 @@ pub enum BinOp {
     And,
     Or,
     Add,
+    Sub,
+    Mul,
+    Div,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +99,7 @@ pub fn strip_comment(line: &str) -> &str {
 enum Tok {
     Word(String),
     Int(i64),
+    Num(f64),
     Text(String),
     Punct(&'static str),
 }
@@ -119,11 +125,27 @@ fn tokenize(text: &str) -> Result<Vec<Tok>, String> {
             while index < chars.len() && chars[index].is_ascii_digit() {
                 index += 1;
             }
-            let digits: String = chars[start..index].iter().collect();
-            let value = digits
-                .parse::<i64>()
-                .map_err(|_| format!("'{digits}' is too large"))?;
-            out.push(Tok::Int(value));
+            // A decimal point must be followed by a digit, so `1.` is not a number.
+            let mut decimal = false;
+            if index + 1 < chars.len() && chars[index] == '.' && chars[index + 1].is_ascii_digit() {
+                decimal = true;
+                index += 1;
+                while index < chars.len() && chars[index].is_ascii_digit() {
+                    index += 1;
+                }
+            }
+            let text: String = chars[start..index].iter().collect();
+            if decimal {
+                let value = text
+                    .parse::<f64>()
+                    .map_err(|_| format!("'{text}' is not a number"))?;
+                out.push(Tok::Num(value));
+            } else {
+                let value = text
+                    .parse::<i64>()
+                    .map_err(|_| format!("'{text}' is too large"))?;
+                out.push(Tok::Int(value));
+            }
         } else if character == '"' {
             let start = index + 1;
             let mut end = start;
@@ -152,6 +174,9 @@ fn tokenize(text: &str) -> Result<Vec<Tok>, String> {
                     ',' => ",",
                     '=' => "=",
                     '+' => "+",
+                    '-' => "-",
+                    '*' => "*",
+                    '/' => "/",
                     other => return Err(format!("unexpected character '{other}'")),
                 };
                 out.push(Tok::Punct(punct));
@@ -265,12 +290,33 @@ impl Parser {
     }
 
     fn add_expr(&mut self) -> Result<Expr, String> {
-        let mut left = self.unary()?;
-        while self.eat_punct("+") {
-            let right = self.unary()?;
-            left = Expr::Bin(BinOp::Add, Box::new(left), Box::new(right));
+        let mut left = self.mul_expr()?;
+        loop {
+            let op = if self.eat_punct("+") {
+                BinOp::Add
+            } else if self.eat_punct("-") {
+                BinOp::Sub
+            } else {
+                return Ok(left);
+            };
+            let right = self.mul_expr()?;
+            left = Expr::Bin(op, Box::new(left), Box::new(right));
         }
-        Ok(left)
+    }
+
+    fn mul_expr(&mut self) -> Result<Expr, String> {
+        let mut left = self.unary()?;
+        loop {
+            let op = if self.eat_punct("*") {
+                BinOp::Mul
+            } else if self.eat_punct("/") {
+                BinOp::Div
+            } else {
+                return Ok(left);
+            };
+            let right = self.unary()?;
+            left = Expr::Bin(op, Box::new(left), Box::new(right));
+        }
     }
 
     fn unary(&mut self) -> Result<Expr, String> {
@@ -284,6 +330,7 @@ impl Parser {
     fn primary(&mut self) -> Result<Expr, String> {
         match self.advance() {
             Some(Tok::Int(number)) => Ok(Expr::Lit(Value::Int(number))),
+            Some(Tok::Num(number)) => Ok(Expr::Lit(Value::Num(number))),
             Some(Tok::Text(text)) => Ok(Expr::Lit(Value::Sym(text))),
             Some(Tok::Punct("(")) => {
                 let inner = self.or_expr()?;
@@ -577,6 +624,22 @@ mod tests {
         assert_eq!(
             function.body,
             vec![Stmt::Return(Expr::Lit(Value::Sym("a#b".to_owned())))]
+        );
+    }
+
+    #[test]
+    fn arithmetic_binds_as_usual() {
+        let expr = parse_expression("a - b * c").expect("parses");
+        assert!(
+            matches!(expr, Expr::Bin(BinOp::Sub, _, right) if matches!(*right, Expr::Bin(BinOp::Mul, _, _)))
+        );
+        assert_eq!(
+            parse_expression("1.5").expect("parses"),
+            Expr::Lit(Value::Num(1.5))
+        );
+        assert!(
+            parse_expression("1.").is_err(),
+            "a bare trailing point is not a number"
         );
     }
 

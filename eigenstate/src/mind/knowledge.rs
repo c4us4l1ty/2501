@@ -9,9 +9,10 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::expr::{self, Expr};
+use super::fit::{Law, Observation};
 use super::lang::Function;
 use super::logic::{Arg, Atom};
-use super::units::{format_number, parse_magnitude, parse_unit_expr, Quantity};
+use super::units::{format_number, parse_magnitude, parse_unit_expr, Dims, Quantity};
 
 #[derive(Clone, Debug)]
 pub struct Belief {
@@ -80,6 +81,8 @@ pub struct Knowledge {
     functions: BTreeMap<String, (String, Rc<Function>)>,
     arities: BTreeMap<String, usize>,
     forbidden: BTreeMap<String, String>,
+    observations: BTreeMap<String, Observation>,
+    laws: BTreeMap<String, Law>,
 }
 
 impl Knowledge {
@@ -193,6 +196,73 @@ impl Knowledge {
             self.arities.insert(atom.pred.clone(), atom.args.len());
         }
         self.rules.insert(rule.name.clone(), rule);
+    }
+
+    pub fn observation(&self, id: &str) -> Option<&Observation> {
+        self.observations.get(id)
+    }
+
+    pub fn insert_observation(&mut self, id: &str, observation: Observation) {
+        self.observations.insert(id.to_owned(), observation);
+    }
+
+    /// Observations that measure every one of `vars`, in id order.
+    pub fn observations_with(&self, vars: &[String]) -> Vec<(&str, &Observation)> {
+        self.observations
+            .iter()
+            .filter(|(_, observation)| vars.iter().all(|var| observation.values.contains_key(var)))
+            .map(|(id, observation)| (id.as_str(), observation))
+            .collect()
+    }
+
+    /// The dimensions a variable has, fixed by the first observation that measures it.
+    pub fn dims_of(&self, var: &str) -> Option<Dims> {
+        self.observations
+            .values()
+            .find_map(|observation| observation.values.get(var).map(|measured| measured.dims))
+    }
+
+    pub fn law(&self, key: &str) -> Option<&Law> {
+        self.laws.get(key)
+    }
+
+    pub fn insert_law(&mut self, key: &str, law: Law) {
+        self.laws.insert(key.to_owned(), law);
+    }
+
+    /// All admitted laws, usable or contradicted, in key order.
+    pub fn laws(&self) -> Vec<(&str, &Law)> {
+        self.laws
+            .iter()
+            .map(|(key, law)| (key.as_str(), law))
+            .collect()
+    }
+
+    /// Usable laws whose variables all lie within `vars`: the ones a new
+    /// observation over `vars` could contradict.
+    pub fn laws_over(&self, vars: &[String]) -> Vec<(String, Law)> {
+        self.laws
+            .iter()
+            .filter(|(_, law)| {
+                law.contradicted.is_none()
+                    && law
+                        .inputs
+                        .iter()
+                        .chain(std::iter::once(&law.target))
+                        .all(|var| vars.contains(var))
+            })
+            .map(|(key, law)| (key.clone(), law.clone()))
+            .collect()
+    }
+
+    pub fn contradict(&mut self, key: &str, observation: &str) -> Result<(), String> {
+        match self.laws.get_mut(key) {
+            Some(law) => {
+                law.contradicted = Some(observation.to_owned());
+                Ok(())
+            }
+            None => Err(format!("law {key} is not admitted")),
+        }
     }
 
     /// The `.es` definition with this name, if one has been admitted.

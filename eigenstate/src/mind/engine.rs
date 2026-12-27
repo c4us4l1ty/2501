@@ -11,14 +11,29 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::fit::{check_law, describe_claim, law_key, Law};
 use super::knowledge::{arg_names, is_variable_name, Fact, Knowledge, Origin, RuleDef};
 use super::lang::{BinOp, Expr, Function, Stmt, Value};
 use super::logic::{self, Arg, Atom, Subst};
 use super::store::Store;
+use super::units::format_number;
 
 /// The names that library code may call without defining them.
-pub const BUILTINS: [&str; 11] = [
-    "facts", "rules", "match", "apply", "admit", "range", "len", "item", "tail", "append", "concat",
+pub const BUILTINS: [&str; 14] = [
+    "facts",
+    "rules",
+    "match",
+    "apply",
+    "admit",
+    "range",
+    "len",
+    "item",
+    "tail",
+    "append",
+    "concat",
+    "pow",
+    "observations",
+    "admit_law",
 ];
 
 /// Ceiling on evaluation steps for one call from a statement. A runaway
@@ -243,20 +258,10 @@ impl<'a> Machine<'a> {
                 let b = self.eval(right, env)?;
                 Ok(Value::Bool((a == b) == (op == BinOp::Eq)))
             }
-            BinOp::Add => {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
                 let a = self.eval(left, env)?;
                 let b = self.eval(right, env)?;
-                match (a, b) {
-                    (Value::Int(x), Value::Int(y)) => x
-                        .checked_add(y)
-                        .map(Value::Int)
-                        .ok_or_else(|| "integer overflow".to_owned()),
-                    (a, b) => Err(format!(
-                        "'+' needs two integers, not {} and {}",
-                        a.kind(),
-                        b.kind()
-                    )),
-                }
+                arithmetic(op, a, b)
             }
         }
     }
@@ -307,6 +312,48 @@ impl<'a> Machine<'a> {
                 let mut out = a.clone();
                 out.extend(b.iter().cloned());
                 Ok(Value::List(out))
+            }
+            ("pow", [base, Value::Int(exponent)]) => {
+                let base = as_number(base)
+                    .ok_or_else(|| format!("pow needs a number, not {}", base.kind()))?;
+                if !(-16..=16).contains(exponent) {
+                    return Err("pow takes an exponent from -16 to 16".to_owned());
+                }
+                Ok(Value::Num(base.powi(*exponent as i32)))
+            }
+            ("observations", [Value::List(vars)]) => {
+                let names = symbols(vars)?;
+                let mut out = Vec::new();
+                for (id, observation) in self.knowledge.observations_with(&names) {
+                    let pairs: Vec<Value> = observation
+                        .values
+                        .iter()
+                        .map(|(var, measured)| Value::List(vec![sym(var), Value::Num(measured.si)]))
+                        .collect();
+                    out.push(Value::List(vec![sym(id), Value::List(pairs)]));
+                }
+                Ok(Value::List(out))
+            }
+            (
+                "admit_law",
+                [Value::Sym(target), Value::List(inputs), Value::List(exponents), constant],
+            ) => {
+                let constant = as_number(constant).ok_or_else(|| {
+                    format!("a constant must be a number, not {}", constant.kind())
+                })?;
+                let inputs = symbols(inputs)?;
+                let exponents = exponents
+                    .iter()
+                    .map(|value| match value {
+                        Value::Int(number) => i32::try_from(*number)
+                            .map_err(|_| "an exponent is out of range".to_owned()),
+                        other => Err(format!(
+                            "an exponent must be an integer, not {}",
+                            other.kind()
+                        )),
+                    })
+                    .collect::<Result<Vec<i32>, String>>()?;
+                self.admit_law(target, &inputs, &exponents, constant)
             }
             ("apply", [term, subst]) => apply_term(term, subst),
             ("match", [pattern, term, subst]) => match_term(pattern, term, subst),
@@ -426,6 +473,96 @@ impl<'a> Machine<'a> {
         Ok(keys)
     }
 
+    fn refuse_candidate(&mut self, reason: &str) -> Result<Value, String> {
+        self.refusals += 1;
+        refuse(self.store, &self.provenance, &self.raw, reason)?;
+        Ok(Value::Bool(false))
+    }
+
+    /// Number of candidates the gate refused during this call.
+    pub fn refusal_count(&self) -> usize {
+        self.refusals
+    }
+
+    /// The gate for a law. A claim is admitted only if `check_law` accepts it
+    /// against every observation that measures its variables. The evidence is
+    /// selected here, never supplied by the caller. Returns true when the law is
+    /// now admitted, including when it already was with the same constant. A
+    /// refusal is recorded and changes nothing.
+    pub fn admit_law(
+        &mut self,
+        target: &str,
+        inputs: &[String],
+        exponents: &[i32],
+        constant: f64,
+    ) -> Result<Value, String> {
+        let key = law_key(target, inputs, exponents);
+        let existing = self
+            .knowledge
+            .law(&key)
+            .map(|law| (law.contradicted.clone(), law.constant));
+        if let Some((contradicted, admitted_constant)) = existing {
+            if let Some(observation) = contradicted {
+                let reason = format!(
+                    "law {key} was contradicted by observation {observation} and is not admitted again"
+                );
+                return self.refuse_candidate(&reason);
+            }
+            if admitted_constant.to_bits() == constant.to_bits() {
+                println!("unchanged: law {key} is already admitted");
+                return Ok(Value::Bool(true));
+            }
+            let reason = format!(
+                "law {key} is already admitted with constant {}",
+                format_number(admitted_constant)
+            );
+            return self.refuse_candidate(&reason);
+        }
+        let mut vars = inputs.to_vec();
+        vars.push(target.to_owned());
+        let evidence = self.knowledge.observations_with(&vars);
+        let evidence_ids: Vec<String> = evidence.iter().map(|(id, _)| (*id).to_owned()).collect();
+        if let Err(reason) = check_law(&evidence, target, inputs, exponents, constant) {
+            return self.refuse_candidate(&format!("law {key}: {reason}"));
+        }
+        let inputs_text = inputs.join(",");
+        let exponent_text = exponents
+            .iter()
+            .map(i32::to_string)
+            .collect::<Vec<String>>()
+            .join(",");
+        let constant_text = constant.to_string();
+        let evidence_text = evidence_ids.join(";");
+        self.store.append(&[
+            "law",
+            key.as_str(),
+            target,
+            inputs_text.as_str(),
+            exponent_text.as_str(),
+            constant_text.as_str(),
+            evidence_text.as_str(),
+            self.provenance.as_str(),
+        ])?;
+        println!(
+            "admitted: law {} (evidence: {evidence_text})",
+            describe_claim(target, inputs, exponents, constant)
+        );
+        let provenance = self.provenance.clone();
+        self.knowledge.insert_law(
+            &key,
+            Law {
+                target: target.to_owned(),
+                inputs: inputs.to_vec(),
+                exponents: exponents.to_vec(),
+                constant,
+                evidence: evidence_ids,
+                provenance,
+                contradicted: None,
+            },
+        );
+        Ok(Value::Bool(true))
+    }
+
     fn record(
         &mut self,
         pred: String,
@@ -459,6 +596,61 @@ impl<'a> Machine<'a> {
 
 fn sym(text: &str) -> Value {
     Value::Sym(text.to_owned())
+}
+
+fn as_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Int(number) => Some(*number as f64),
+        Value::Num(number) => Some(*number),
+        _ => None,
+    }
+}
+
+/// Integers stay integers under + - *. A division always gives a number, and
+/// mixing a number with an integer gives a number.
+fn arithmetic(op: BinOp, a: Value, b: Value) -> Result<Value, String> {
+    if let (Value::Int(x), Value::Int(y)) = (&a, &b) {
+        if op != BinOp::Div {
+            let result = match op {
+                BinOp::Add => x.checked_add(*y),
+                BinOp::Sub => x.checked_sub(*y),
+                _ => x.checked_mul(*y),
+            };
+            return result
+                .map(Value::Int)
+                .ok_or_else(|| "integer overflow".to_owned());
+        }
+    }
+    let (Some(x), Some(y)) = (as_number(&a), as_number(&b)) else {
+        return Err(format!(
+            "arithmetic needs numbers, not {} and {}",
+            a.kind(),
+            b.kind()
+        ));
+    };
+    let result = match op {
+        BinOp::Add => x + y,
+        BinOp::Sub => x - y,
+        BinOp::Mul => x * y,
+        BinOp::Div => {
+            if y == 0.0 {
+                return Err("division by zero".to_owned());
+            }
+            x / y
+        }
+        _ => return Err("arithmetic was given a comparison".to_owned()),
+    };
+    Ok(Value::Num(result))
+}
+
+fn symbols(values: &[Value]) -> Result<Vec<String>, String> {
+    values
+        .iter()
+        .map(|value| match value {
+            Value::Sym(text) => Ok(text.clone()),
+            other => Err(format!("expected a name, not {}", other.kind())),
+        })
+        .collect()
 }
 
 /// A term is a list of symbols: the predicate, then the arguments.

@@ -1,6 +1,6 @@
 # Project 2501 on Eigenstate: the substrate
 
-**Status:** S0 and S1 implemented in `eigenstate/src/mind/`, with the S1 reasoning moved into `.es` as the owner chose. Checked locally with Rust 1.88.0 (`@rustbin`): `cargo fmt --check`, `clippy -D warnings`, and all tests. The Rust 1.83 minimum job runs only in CI. The grammar is the contract in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md). This is not roadmap-committed beyond the Track S note in [`ROADMAP.md`](ROADMAP.md).
+**Status:** S0, S1, and S2 implemented in `eigenstate/src/mind/`, with the reasoning and the fitting in `.es` as the owner chose. Checked locally with Rust 1.88.0 (`@rustbin`): `cargo fmt --check`, `clippy -D warnings`, and all tests. The Rust 1.83 minimum job runs only in CI. The grammar is the contract in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md). This is not roadmap-committed beyond the Track S note in [`ROADMAP.md`](ROADMAP.md).
 
 ## 1. Position
 
@@ -22,7 +22,7 @@ The repository owner delegated these, so they are recorded here and can be overt
 | Evidence discipline | Every stage has an independently derived expected result, and the tests check it. | Same falsifiability rule as the orbit-lab baseline. |
 | Language input | Controlled grammar only, measured separately. | Keeps the non-neural constraint honest. |
 | Where does reasoning live? | **In `.es` libraries.** The Rust toolchain only implements the language: parsing, evaluation, units, the gate, and the log. Rules, inference, hypothesis fitting, and procedures are `.es` code. | Owner decision (2026-12-27). Keeps 2501 an `.es` artefact rather than a Rust program with an `.es` skin. |
-| **S1 kernel split (decided 2026-12-27)** | Rust provides only: the evaluator for the reasoning language, the builtins `facts`, `rules`, `match`, `apply`, `admit`, and list helpers, and the admission gate. The solver (`solve`), the derivation rounds (`round`, `derive_rounds`), and the query engine (`answers`) are `.es`, in `lib/reason.es`. | The owner chose this over keeping the solver in Rust. The gate re-checks every proof itself, so a faulty library can waste rounds but cannot admit a fact that does not follow from admitted premises by an admitted rule. Recorded in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md) §4 and §6. |
+| **S1 kernel split (decided 2026-12-27)** | Rust provides only: the evaluator for the reasoning language, the builtins `facts`, `rules`, `match`, `apply`, `admit`, `observations`, `admit_law`, `pow`, and list helpers, and the admission gates. The gates check each proof (S1) and each law against its observations within the fixed 1% tolerance (S2). The solver (`solve`), the derivation rounds (`round`, `derive_rounds`), and the query engine (`answers`) are `.es`, in `lib/reason.es`. The hypothesis search (`fit_laws`) is `.es`, in `lib/fit.es`. | The owner chose this over keeping the solver in Rust. The gate re-checks every proof itself, so a faulty library can waste rounds but cannot admit a fact that does not follow from admitted premises by an admitted rule. Recorded in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md) §4 and §6. |
 
 ## 3. The core idea: admission is the epistemology
 
@@ -98,7 +98,7 @@ Each stage has an exit test. A later stage does not start until the earlier one 
 | --- | --- | --- |
 | **S0 (implemented)** | Dimensioned facts, derivations, revision lineage, refusals, restart replay | The F=ma demonstration; refusal tests; malformed input admits nothing |
 | **S1 Rules (implemented)** | Horn-style rules that derive facts from facts, with a proof chain for each conclusion | A conclusion that no single statement contains, derived from two rules, with its chain printed (`chain.es`, tested in `tests/mind_cli.rs`) |
-| **S2 Hypotheses** | A declared family of candidate laws, fitted to observations and admitted only within tolerance. "No admissible candidate" is a valid answer. | Recovers F=ma from observations, and rejects a deliberately wrong law |
+| **S2 Hypotheses (implemented)** | A declared family of candidate laws, fitted to observations and admitted only within tolerance. "No admissible candidate" is a valid answer. | Recovers F=ma from observations (`examples/mind/newton_fit.es`), rejects wrong user claims (`fit_wrong_law.es`), retires a law that a later observation falsifies (`fit_contradiction.es`), and reports no admissible candidate for data with no such law (`fit_no_law.es`). All are tested in `tests/mind_cli.rs`. |
 | **S3 Procedures** | Named reusable computations with a record of each use | One procedure reused across two different problems |
 | **S4 Dialogue** | Follow-up questions that refer to earlier answers, and a conversation record | A scripted multi-turn session with the same answers on replay |
 | **S5 Consolidation** | Compaction of the log into a snapshot, with a hash chain that proves the snapshot equals the replay | Snapshot-and-replay produce byte-identical state |
@@ -113,6 +113,8 @@ The puppet master is S7. It is the point where the system starts to operate itse
 - That the `.es` syntax is stable. It is versioned in the log header and will change.
 - That any stage above S1 exists.
 - That the `.es` reasoning language is complete or fast. It is a small interpreter, and the solver scans all facts for each goal.
+- That the fitter finds a law outside integer power laws with exponents from -2 to 2, or that it finds one from noisy data. A noisy first observation can hide a true law, and the result is then "no admissible candidate".
+- That one measurement is robust. A single observation outside 1% retires a law, with no statistics. That is a policy, and it is recorded.
 - That forbidding an atom is a negative fact. It is a constraint on the gate.
 - That the dimensional check is complete. Only mass, length, and time are modelled, and the unit table is small.
 - That this is intelligence, understanding, or consciousness. Each claim has to be earned by a stage's exit test.
@@ -121,6 +123,8 @@ The puppet master is S7. It is the point where the system starts to operate itse
 
 - **No 1.83 result locally.** No Rust 1.83 toolchain is available in the sandbox. The CI minimum job is the only check on 1.83.
 - **Constants and arguments are restricted.** Quoted text and arithmetic in atoms are not supported.
-- **Scale.** The solver is a naive nested loop over all facts. Fine for examples, and it will need indexing before any large store.
+- **Scale (measured).** The solver is a naive nested loop over all facts. On a release build, with 200 `is_a` facts and the two generic rules, `derive 5` runs in about 0.6 s. At 250 facts it reaches the 5-million-step limit: the run stops with "the computation limit was reached", exits 1, and leaves the round unfinished. The facts admitted before the stop stay in the log, but the run gives no budget message. Indexing the solver by predicate and first argument is the next S1 change, to be done in its own commit with a test at the measured size. It has not been done.
+- **The fit's constant comes from one observation.** Each exponent vector takes its constant from the first observation that measures all its variables. The gate checks it against the rest. A noisy first observation can hide a true law.
+- **Fit output is verbose.** Each `fit` records one refusal per candidate, which is about 25 lines for two inputs, most of them dimension mismatches. The log keeps them as negative knowledge, and the terminal shows them too.
 - **No input language.** Natural-language questions are not handled. Measuring that is S4 and later.
 - **Refusal wording is not localized and is not yet a stable interface.**
