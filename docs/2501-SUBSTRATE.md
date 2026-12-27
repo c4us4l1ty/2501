@@ -1,6 +1,6 @@
 # Project 2501 on Eigenstate: the substrate
 
-**Status:** S0, S1, and S2 implemented in `eigenstate/src/mind/`, with the reasoning and the fitting in `.es` as the owner chose. Checked locally with Rust 1.88.0 (`@rustbin`): `cargo fmt --check`, `clippy -D warnings`, and all tests. Clippy and tests were also run on Rust 1.85.0, the nearest toolchain available to the sandbox, which reproduced the one clippy failure of the 1.83 job (`let_and_return`, fixed). No 1.83 toolchain is published in the sandbox's package sources, so the Rust 1.83 minimum job is checked only in CI, which is green at `aa00170`. The grammar is the contract in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md). This is not roadmap-committed beyond the Track S note in [`ROADMAP.md`](ROADMAP.md).
+**Status:** S0, S1, S2, and S3 (the in-house physics task suite) implemented in `eigenstate/src/mind/`, with the reasoning and the fitting in `.es` as the owner chose. Checked locally with Rust 1.88.0 (`@rustbin`): `cargo fmt --check`, `clippy -D warnings`, and all tests. Clippy and tests were also run on Rust 1.85.0, the nearest toolchain available to the sandbox, which reproduced the one clippy failure of the 1.83 job (`let_and_return`, fixed). No 1.83 toolchain is published in the sandbox's package sources, so the Rust 1.83 minimum job is checked only in CI, which is green at `aa00170`. The grammar is the contract in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md). This is not roadmap-committed beyond the Track S note in [`ROADMAP.md`](ROADMAP.md).
 
 ## 1. Position
 
@@ -99,7 +99,8 @@ Each stage has an exit test. A later stage does not start until the earlier one 
 | **S0 (implemented)** | Dimensioned facts, derivations, revision lineage, refusals, restart replay | The F=ma demonstration; refusal tests; malformed input admits nothing |
 | **S1 Rules (implemented)** | Horn-style rules that derive facts from facts, with a proof chain for each conclusion | A conclusion that no single statement contains, derived from two rules, with its chain printed (`chain.es`, tested in `tests/mind_cli.rs`) |
 | **S2 Hypotheses (implemented)** | A declared family of candidate laws, fitted to observations and admitted only within tolerance. "No admissible candidate" is a valid answer. | Recovers F=ma from observations (`examples/mind/newton_fit.es`), rejects wrong user claims (`fit_wrong_law.es`), retires a law that a later observation falsifies (`fit_contradiction.es`), and reports no admissible candidate for data with no such law (`fit_no_law.es`). All are tested in `tests/mind_cli.rs`. |
-| **S3 Procedures** | Named reusable computations with a record of each use | One procedure reused across two different problems |
+| **S3 Physics task suite (implemented)** | Hand-checked physics and unit tasks run as separate processes on one store, with restart retention, contradiction refusal, and law recovery | `tests/physics_suite.rs`: F=ma, kinematics (22.6 m/s and 25.6 m), kinetic energy (9 J), unit conversion (2 km over 4 s is 500 m/s), a force plus a mass refused, a given not revised, KE law recovered from four observations and retained across a restart, a wrong constant refused at 100%, a falsifying observation retiring the law across a restart, and "no admissible candidate" for m a + 1 N. Chosen by the owner on 2026-12-27 as S3. |
+| **S3b Procedures (not started)** | Named reusable computations with a record of each use. This was the earlier S3; it moves after the physics suite. | One procedure reused across two different problems |
 | **S4 Dialogue** | Follow-up questions that refer to earlier answers, and a conversation record | A scripted multi-turn session with the same answers on replay |
 | **S5 Consolidation** | Compaction of the log into a snapshot, with a hash chain that proves the snapshot equals the replay | Snapshot-and-replay produce byte-identical state |
 | **S6 Metacognition** | The system explains why it cannot answer: missing names, dimension gaps, conflicts with admitted facts | Explanations are derived from refusal records, not written by hand |
@@ -127,18 +128,20 @@ The puppet master is S7. It is the point where the system starts to operate itse
 - **The fit's constant comes from one observation.** Each exponent vector takes its constant from the first observation that measures all its variables. The gate checks it against the rest. A noisy first observation can hide a true law.
 - **Fit output is verbose.** Each `fit` records one refusal per candidate, which is about 25 lines for two inputs, most of them dimension mismatches. The log keeps them as negative knowledge, and the terminal shows them too.
 - **No input language.** Natural-language questions are not handled. Measuring that is S4 and later.
+- **The log is not tamper-evident.** Lines can be deleted, and given or observation lines can be edited without trace. Replay re-checks derived records and laws, but not givens. See [`THREAT-MODEL.md`](THREAT-MODEL.md), threat 9. A hash chain belongs with the snapshot stage.
+- **Basis labels do not check truth.** `assumed` means the user stated it. It does not mean it is true.
 - **Refusal wording is not localized and is not yet a stable interface.**
 
-## 8. Candidate ideas from Rattle (proposed, not decided)
+## 8. Candidate ideas from Rattle, and what was done
 
-Source: `https://github.com/anthropics/rattle`, read on 2026-12-27. Rattle is a research preview: it is not maintained, not accepting contributions, and not security audited. We take ideas from its design only. No code is borrowed, and nothing here is a dependency. Each candidate is listed with what it would change and its cost, so the owner can choose which to build.
+Source: `https://github.com/anthropics/rattle`, read on 2026-12-27. Rattle is a research preview: it is not maintained, not accepting contributions, and not security audited. We take ideas from its design only. No code is borrowed, and nothing here is a dependency.
 
-| # | Idea (from Rattle) | What it would change in eigenstate | Size | Recommendation |
-|---|---|---|---|---|
-| 1 | State the trusted base explicitly, and separate tested assumptions from checked ones | A `docs/TRUST.md` listing what the gate checks (proofs, dimensions, contradictions, forbidden atoms) and what it assumes: the 1% tolerance, the Rust builtins, the unofficial `@rustbin` toolchain, and the 1.83 proxy | Docs only | Do now |
-| 2 | Threat model: what the gate protects against, and what it does not | A `docs/THREAT-MODEL.md` covering forged proofs, contradictions, dimension errors, and noisy observations. It states that a wrong premise is not detected and that a fit can hide a true law when the first observation is noisy | Docs only | Do now |
-| 3 | Contracts on rules and builtins: `requires` and `ensures`, lifted into obligations the gate checks | Rules could declare dimensional or type conditions on their premises and conclusions, checked at admission, not only at run time | Medium: parser, gate, log format, and tests | Ask first |
-| 4 | Effect and resource annotations on rules, mapped to the derive budget | Each rule declares a bound on candidates per round. The derive budget then becomes a per-rule cost, not one global round count | Medium: parser, scheduler, and tests | Ask first |
-| 5 | Explicit assumptions in the report: a "tested" versus "proved" label per claim | Each admitted law or fact records whether it came from a proof chain (checked) or from a fit within tolerance (tested) | Small to medium: log format and `explain` output | Ask first |
+| # | Idea (from Rattle) | Decision | Where it is |
+|---|---|---|---|
+| 1 | State the trusted base, and separate tested assumptions from checked ones | **Done** | [`TRUST.md`](TRUST.md) |
+| 2 | Threat model: what the gate protects against, and what it does not | **Done** | [`THREAT-MODEL.md`](THREAT-MODEL.md) |
+| 3 | Contracts on rules and builtins (`requires` and `ensures`, checked at admission) | **Not built.** Rules are symbolic and the gate already checks each proof. Dimensions are already checked where quantities are defined. The physics suite needed no rule contracts. Revisit if rules start to compute over quantities. | This section |
+| 4 | Effect and resource annotations on rules, mapped to the derive budget | **Not built.** The solver now scales close to linearly (10000 facts take 0.97 s), so per-rule costs are not yet a demonstrated need. The budget and fuel limits bound time per call. Revisit if a rule's candidate count is shown to dominate a run. | This section |
+| 5 | Each admitted claim labelled as proof-checked or fit-tested | **Done** as the basis labels: `assumed`, `computed`, `proved`, `tested` | [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md) §8 |
 
-Candidates 3 to 5 change the language or log format, so each needs a decision before it is built. Candidates 1 and 2 are documentation only.
+Two further changes came from the S3 work and are not from Rattle. Replay did not re-check `derived` records, so a hand-edited log could add an unproved fact; replay now runs the same proof check as admission. The solver scale work is recorded in §7.

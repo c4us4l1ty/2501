@@ -1,0 +1,54 @@
+# Trusted base of `eigenstate mind`
+
+**Scope:** `eigenstate mind` as built for S0 to S3 (givens, definitions, rules, observations, laws, and the physics task suite). The threats and their residual risks are in [`THREAT-MODEL.md`](THREAT-MODEL.md). This page says what the system relies on, and what is only tested.
+
+## 1. The guarantees, and the code that gives them
+
+Only Rust code can admit a fact, a law, or a definition. The `.es` library proposes; the Rust gate decides.
+
+| Guarantee | Enforced by | Evidence |
+| --- | --- | --- |
+| A derived fact is concluded by a named rule from premises that are already admitted, in body order | `verify_derivation` in `engine.rs`, called at admission and, since S3, at log replay (`store.rs`) | `a_valid_proof_is_admitted`, `a_forged_conclusion_is_refused_and_leaves_no_trace`, `a_hand_edited_derivation_is_refused_on_restart` |
+| A forbidden atom is never derived | `verify_derivation` and replay | `forbidden_conclusions_are_refused_and_recorded` |
+| A given is not revised by restating it | `mod.rs`, the `given` arm | `given_conflict` physics case |
+| Every quantity, definition, observation, and law is dimension-checked | `units.rs`, `expr.rs`, `fit.rs` (`check_law`) | `unit_mismatch` and `unit_conversion` physics cases; fit refusals in `mind_cli` |
+| A law is admitted only if its constant is positive and finite, its dimensions balance, and every observation that measures all its variables agrees within `TOLERANCE` (1%) | `fit.rs` (`check_law`), `engine.rs` (`admit_law`) | `wrong_constant`, `kinetic_law`, `no_power_law` physics cases |
+| A law falsified by an observation is retired, and stays retired across restarts | `knowledge.rs` (`contradict`), replay | `kinetic_law` physics case, steps 3 and 4 |
+| The log replays to the same admitted state, or the load fails | `store.rs` | `admitted_facts_survive_restarts_and_contradictions_are_refused`, `chained_derivation_is_budgeted_proved_and_survives_restart` |
+
+## 2. What the gate does not check
+
+- **The truth of givens and observations.** A `given` or an `observe` is accepted as stated, subject only to dimensions and consistency with earlier statements. If a user states the wrong mass, the system believes it.
+- **That a fitted law is the law of nature.** A law is admitted when the observations that measure its variables agree with it within 1%. Few observations, or observations that all share one error, can admit a wrong law. The constant comes from the first observation that measures all the variables, so a noisy first observation can also hide a true law. See [`2501-SUBSTRATE.md`](2501-SUBSTRATE.md) §7.
+- **Completeness.** Closed-world reasoning is off. Silence is not a refutation, and a missing rule is not a proof that something is false.
+- **Log integrity against a person with file access.** The log is a plain text file that is append-only by convention. Replay checks what is present, but lines that are deleted, and given or observation lines that are edited, are not detected.
+
+## 3. Assumptions, and how each is tested
+
+These are things the guarantees depend on. None is proved. Each has a test that would catch a change in it, or a stated reason why no test does.
+
+| Assumption | Where it lives | Why it matters | How it is tested |
+| --- | --- | --- | --- |
+| `TOLERANCE` is 1% relative | `fit.rs` | It decides what counts as agreement | Physics cases at 50% and 100% disagreement are refused; an agreeing set is admitted |
+| The search space is integer exponents from -2 to 2 | `lib/fit.es` | A law outside this range is never proposed, so it can never be found | Stated limit; `no_power_law` shows the honest answer when no law is in the space |
+| Unit arithmetic and the unit table | `units.rs` | An error here would admit a dimensionally wrong law | Unit parsing and dimension tests in `units.rs`; physics unit cases |
+| The expression evaluator | `expr.rs`, `engine.rs` | It computes every definition | Unit tests; physics suite |
+| Floating-point arithmetic (`f64`) | Rust | Rounding is far below the tolerance | Covered by the 1% tolerance |
+| The `.es` solver and fitter (`lib/reason.es`, `lib/fit.es`) | `.es` | **Not trusted for soundness.** They only propose candidates. A bug there can miss an answer, but cannot admit a false one | The indexed search is checked against a full scan on random stores (`facts_for_proposes_exactly_the_facts_a_full_scan_matches`); chain and restart tests |
+| The index and the in-place `append` | `engine.rs`, `knowledge.rs` | They must not change which facts are proposed or what a list holds | Equivalence test above; `set_append_in_place_matches_the_copying_path` |
+| Resource limits: 5,000,000 evaluation steps per call, call depth 64, `range` up to 100,000, derive budget up to 1000 rounds | `engine.rs`, `mod.rs` | They bound time per call | The limits are set in code. No test drives the step limit to exhaustion; the S1 scale test covers the run that used to hit it |
+| The Rust toolchain | Build | A bad compiler would be trusted | CI builds with 1.83 from `dtolnay/rust-toolchain`. Local checks used 1.88 and 1.85 from unofficial `@rustbin` npm packages, which are not trusted |
+| The `helicity-astro` dependency | `Cargo.toml` | It is part of the same build | Pinned to a commit in `Cargo.toml` and `Cargo.lock` |
+
+## 4. The Rust surface
+
+The kernel is the part of the system that is written in Rust. It holds the language, the builtins, the gate, and the log. The solver and the derive round are `.es`.
+
+**Rust builtins** (`BUILTINS` in `engine.rs`): `facts`, `rules`, `match`, `apply`, `admit`, `facts_for`, `range`, `len`, `item`, `tail`, `append`, `concat`, `pow`, `observations`, `admit_law`. None of them does file, network, or process I/O. `admit`, `admit_law`, and the replay check are the only builtins that change state, and each of them goes through the gate.
+
+**Deviation to name:** `match`, `apply`, and `admit` are Rust builtins that the `.es` solver calls. The gate needs the same matching and substitution code to check a proof, so these stay in Rust. Moving them into `.es` would make the gate depend on `.es` code that it is supposed to be checking.
+
+## 5. Changes in this revision
+
+- Replay now re-checks each `derived` record with the same `verify_derivation` used at admission. Before this, a hand-edited `derived` line loaded without a proof check. This is covered by `a_hand_edited_derivation_is_refused_on_restart`.
+- The proof check moved from a method of the evaluator into a free function, so admission and replay share one implementation.

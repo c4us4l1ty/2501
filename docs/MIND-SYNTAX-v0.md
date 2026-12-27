@@ -49,7 +49,7 @@ Expressions contain names, dimensionless numbers, `+ - * /`, parentheses, and in
 | `observe <id>: <name> = <number> <unit>, <name> = <number> <unit>, ...` | Admit measured values under a unique id. Every value must be positive, and each name must keep the dimensions it had in earlier observations. |
 | `fit <target> from <name>, <name>, ...` | Ask the admitted `fit_laws` (in `lib/fit.es`) for power laws `target = constant * name^e * ...` that fit the observations. It reports either `N law(s) accepted` or `no admissible candidate`. |
 | `claim <target> from <name>^<e>, ... constant <number>` | State one power law and send it to the gate. A wrong claim is refused. |
-| `laws` | List the admitted laws, each marked `usable` or `contradicted by <id>`, with its evidence and provenance. |
+| `laws` | List the admitted laws, each marked `usable` or `contradicted by <id>`, with its evidence and provenance. A usable law also states its basis: `tested within 1% on N observation(s)`. |
 
 **Gate for a law.** A law is admitted only if all of these hold, checked in Rust against every observation that measures all of its variables:
 
@@ -164,6 +164,8 @@ Every derived fact enters through `admit`. The gate, in Rust, accepts a candidat
 
 A candidate that fails any check is refused with its reason. A candidate that is already admitted is `known`. The gate does not trust the library: a wrong proof is refused whatever the definition that proposed it.
 
+The same six checks run on every `derived` record when the log is replayed. A record that fails them stops the load, and the error names the line. A hand-edited log therefore cannot add a fact that admission would have refused. Given and observation records have no proof, so a replay cannot check them.
+
 ## 7. The log
 
 `<store>/events.log` is tab-separated, one record per line, and begins with the header `eigenstate-mind-log\tv0`. Fields are cleaned so that a record never spans lines.
@@ -188,6 +190,16 @@ Provenance is `path:line`. The escaped definition text stores newlines and tabs 
 ## 8. Proof
 
 Each derived fact stores its rule name and the keys of its premises, in goal order. `explain` walks these back to given facts, and each line names where the given fact or rule was admitted. Derived facts only cite premises admitted earlier, so the walk terminates.
+
+**Basis.** Each answer says how it is supported, so a reader can tell the kinds of knowledge apart:
+
+| Label | Printed by | Meaning |
+| --- | --- | --- |
+| `basis: assumed (given; ...)` | `ask` of a given quantity | The user stated it. Nothing checks it against other statements. |
+| `basis: computed from its inputs; dimensions checked` | `ask` of a definition | Computed from the inputs, with dimensions checked. The inputs keep their own basis. |
+| `basis: proved by rules from given facts` | `query` answers with a derived fact | Concluded by rules, with each step in the proof printed above it. |
+| `basis: assumed (a given fact)` | `query` answers that are given facts | Stated by the user. |
+| `basis: tested within 1% on N observation(s)` | `laws` | Fitted, and agreeing with the N observations that measure all its variables. It is not proved. |
 
 ## 9. Not in v0
 
