@@ -169,6 +169,18 @@ impl<'a> Machine<'a> {
                         "'set' needs a variable made with 'let', and '{name}' is not one"
                     ));
                 }
+                // `set x = append(x, v)` pushes into the list in place. The general
+                // path copies the whole list on every step, which made accumulating
+                // n items cost O(n^2). The result is the same either way.
+                if let Some(item_expr) = self_append_item(name, expr) {
+                    if matches!(env.get(name), Some(Value::List(_))) {
+                        let item = self.eval(item_expr, env)?;
+                        if let Some(Value::List(items)) = env.get_mut(name) {
+                            items.push(item);
+                        }
+                        return Ok(Flow::Normal);
+                    }
+                }
                 let value = self.eval(expr, env)?;
                 env.insert(name.clone(), value);
                 Ok(Flow::Normal)
@@ -742,6 +754,18 @@ fn match_term(pattern: &Value, term: &Value, subst: &Value) -> Result<Value, Str
     })
 }
 
+/// For `append(name, item)`, the expression for `item`. Used by the in-place
+/// fast path for `set name = append(name, item)`.
+fn self_append_item<'e>(name: &str, expr: &'e Expr) -> Option<&'e Expr> {
+    match expr {
+        Expr::Call(function, args) if function == "append" && args.len() == 2 => match &args[0] {
+            Expr::Var(target) if target == name => Some(&args[1]),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn apply_term(term: &Value, subst: &Value) -> Result<Value, String> {
     let (pred, args) = term_parts(term)?;
     let bindings = subst_map(subst)?;
@@ -985,6 +1009,42 @@ mod tests {
             result,
             Value::List(vec![Value::Int(0), Value::Int(1), Value::Int(2)])
         );
+    }
+
+    fn run_definition(name: &str, source: &str) -> Result<Value, String> {
+        let store = store_in(name);
+        let mut knowledge = Knowledge::default();
+        let function = parse_function(source).expect("parses");
+        knowledge.insert_function("f", source.to_owned(), std::rc::Rc::new(function));
+        let mut machine = Machine::new(&mut knowledge, &store, "test:append", "");
+        machine.call("f", Vec::new())
+    }
+
+    #[test]
+    fn set_append_in_place_matches_the_copying_path() {
+        // The fast path must agree with the general path on aliasing: the item is
+        // read before the push, so appending the list to itself nests the old value.
+        let alias = run_definition(
+            "alias",
+            "def f()\n  let out = [1, 2]\n  set out = append(out, out)\n  return out\nend\n",
+        )
+        .expect("runs");
+        assert_eq!(
+            alias,
+            Value::List(vec![
+                Value::Int(1),
+                Value::Int(2),
+                Value::List(vec![Value::Int(1), Value::Int(2)]),
+            ])
+        );
+        // Appending to a non-list is still refused, with the builtin's message.
+        let refused = run_definition(
+            "nonlist",
+            "def f()\n  let n = 1\n  set n = append(n, 2)\n  return n\nend\n",
+        );
+        assert!(refused
+            .expect_err("refused")
+            .contains("'append' was given arguments of the wrong kind"),);
     }
 
     #[test]

@@ -24,7 +24,9 @@ def solve(goals, subst, premises)
   for fact in facts_for(goal, subst)
     let extended = match(goal, fact, subst)
     if extended != none
-      set out = concat(out, solve(remaining, extended, append(premises, fact)))
+      for found in solve(remaining, extended, append(premises, fact))
+        set out = append(out, found)
+      end
     end
   end
   return out
