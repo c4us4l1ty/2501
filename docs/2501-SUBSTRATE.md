@@ -123,8 +123,22 @@ The puppet master is S7. It is the point where the system starts to operate itse
 
 - **No 1.83 result locally.** No Rust 1.83 toolchain is available in the sandbox. The CI minimum job is the only check on 1.83.
 - **Constants and arguments are restricted.** Quoted text and arithmetic in atoms are not supported.
-- **Scale (measured).** The solver is a naive nested loop over all facts. On a release build, with 200 `is_a` facts and the two generic rules, `derive 5` runs in about 0.6 s. At 250 facts it reaches the 5-million-step limit: the run stops with "the computation limit was reached", exits 1, and leaves the round unfinished. The facts admitted before the stop stay in the log, but the run gives no budget message. Indexing the solver by predicate and first argument is the next S1 change, to be done in its own commit with a test at the measured size. It has not been done.
+- **Scale (measured, release build, `derive 5`).** The solver indexes facts by predicate and by each constant argument (`facts_for`), and `set x = append(x, v)` pushes in place. Before these changes, 200 facts took about 0.6 s and 250 facts hit the 5-million-step limit. Now 1000 facts take 0.08 s, 3000 take 0.25 s, and 10000 take 0.97 s. The remaining cost is linear in the facts, but there are no wall-time or memory budgets yet, and the step limit is still the only guard against runaway evaluation.
 - **The fit's constant comes from one observation.** Each exponent vector takes its constant from the first observation that measures all its variables. The gate checks it against the rest. A noisy first observation can hide a true law.
 - **Fit output is verbose.** Each `fit` records one refusal per candidate, which is about 25 lines for two inputs, most of them dimension mismatches. The log keeps them as negative knowledge, and the terminal shows them too.
 - **No input language.** Natural-language questions are not handled. Measuring that is S4 and later.
 - **Refusal wording is not localized and is not yet a stable interface.**
+
+## 8. Candidate ideas from Rattle (proposed, not decided)
+
+Source: `https://github.com/anthropics/rattle`, read on 2026-12-27. Rattle is a research preview: it is not maintained, not accepting contributions, and not security audited. We take ideas from its design only. No code is borrowed, and nothing here is a dependency. Each candidate is listed with what it would change and its cost, so the owner can choose which to build.
+
+| # | Idea (from Rattle) | What it would change in eigenstate | Size | Recommendation |
+|---|---|---|---|---|
+| 1 | State the trusted base explicitly, and separate tested assumptions from checked ones | A `docs/TRUST.md` listing what the gate checks (proofs, dimensions, contradictions, forbidden atoms) and what it assumes: the 1% tolerance, the Rust builtins, the unofficial `@rustbin` toolchain, and the 1.83 proxy | Docs only | Do now |
+| 2 | Threat model: what the gate protects against, and what it does not | A `docs/THREAT-MODEL.md` covering forged proofs, contradictions, dimension errors, and noisy observations. It states that a wrong premise is not detected and that a fit can hide a true law when the first observation is noisy | Docs only | Do now |
+| 3 | Contracts on rules and builtins: `requires` and `ensures`, lifted into obligations the gate checks | Rules could declare dimensional or type conditions on their premises and conclusions, checked at admission, not only at run time | Medium: parser, gate, log format, and tests | Ask first |
+| 4 | Effect and resource annotations on rules, mapped to the derive budget | Each rule declares a bound on candidates per round. The derive budget then becomes a per-rule cost, not one global round count | Medium: parser, scheduler, and tests | Ask first |
+| 5 | Explicit assumptions in the report: a "tested" versus "proved" label per claim | Each admitted law or fact records whether it came from a proof chain (checked) or from a fit within tolerance (tested) | Small to medium: log format and `explain` output | Ask first |
+
+Candidates 3 to 5 change the language or log format, so each needs a decision before it is built. Candidates 1 and 2 are documentation only.
