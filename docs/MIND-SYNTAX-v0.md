@@ -127,6 +127,7 @@ end
 | Builtin | Meaning |
 | --- | --- |
 | `facts()` | Every admitted fact, as a term, in key order. |
+| `facts_for(goal, subst)` | The admitted facts that could match the goal under the substitution: same predicate, and each constant or bound variable of the goal present at the same position. This is an index. It can propose a fact that `match` then rejects, but it never omits a fact that `match` would accept. |
 | `rules()` | Every admitted rule, as `[name, head, body]`. |
 | `match(pattern, term, subst)` | Extend the substitution so that the pattern equals the ground term, or return `none`. A variable repeated in the pattern must bind to one value. |
 | `apply(term, subst)` | Replace bound variables in a term. |
@@ -136,11 +137,11 @@ end
 | `observations(names)` | Each observation that measures every name, as `[id, [[name, value], ...]]`, with values in SI units. |
 | `admit_law(target, inputs, exponents, constant)` | Offer a law to the gate. Returns `true` if the law is admitted or already admitted with this constant, and `false` if it is refused. |
 | `len(list)`, `item(list, i)`, `tail(list)` | List size, indexed item (from 0), and everything after the first item. |
-| `append(list, x)`, `concat(a, b)` | Add one item, or join two lists. |
+| `append(list, x)`, `concat(a, b)` | Add one item, or join two lists. `set name = append(name, x)` pushes in place, so accumulating in a loop is linear. |
 
 **Runtime errors.** A type mismatch, a `set` of an unbound name, an out-of-range `item`, or an unknown name inside a definition is a runtime error. It stops the run with an error message and exit code 1. Statements that already ran stay admitted, and the run does not continue. This is different from a refusal, which records a reason and carries on.
 
-**Limits.** At most 64 nested calls. A call from a statement may take at most 5 million evaluation steps, and past that it is a runtime error. Definitions cannot nest.
+**Limits.** At most 64 nested calls. A call from a statement may take at most 5 million evaluation steps, and past that it is a runtime error. The in-place append takes fewer steps than the copying form would, so a loop that once reached the limit can now finish. Definitions cannot nest.
 
 **Definitions are data.** A `def` is admitted once, with its text. Restating it is `unchanged`. A different body under the same name is refused, as with rules. The text is in the log, so a restart has the same definitions.
 
