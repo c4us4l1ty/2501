@@ -30,7 +30,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use engine::{answer_text, answers_from, derive_outcome, goals_value, refuse, Machine};
+use engine::{answer_text, answers_from, derive_outcome, goals_value, refuse, value_text, Machine};
 use fit::{check_law, describe_claim, is_positive, Measured, Observation};
 use knowledge::{Belief, Definition, Fact, Knowledge, Origin, RuleDef};
 use lang::{parse_function, strip_comment, Function, Value};
@@ -39,9 +39,9 @@ use store::Store;
 use units::{dims_text, format_number, is_unit_name, parse_magnitude, parse_unit_expr};
 
 const DEFAULT_STORE: &str = ".eigenstate-mind";
-const KEYWORDS: [&str; 17] = [
+const KEYWORDS: [&str; 18] = [
     "mind", "given", "revise", "define", "ask", "end", "fact", "rule", "query", "derive", "use",
-    "forbid", "explain", "observe", "fit", "claim", "laws",
+    "forbid", "explain", "observe", "fit", "claim", "laws", "run",
 ];
 const MAX_DERIVE_BUDGET: usize = 1000;
 const MAX_USE_DEPTH: usize = 8;
@@ -88,6 +88,10 @@ enum Statement {
     Fit {
         target: String,
         inputs: Vec<String>,
+    },
+    Run {
+        name: String,
+        args: Vec<Value>,
     },
     Claim {
         target: String,
@@ -394,6 +398,10 @@ fn parse_statement(keyword: &str, rest: &str) -> Result<Statement, String> {
             let target = checked_name(target.trim())?;
             let inputs = checked_names(inputs)?;
             Ok(Statement::Fit { target, inputs })
+        }
+        "run" => {
+            let (name, args) = lang::parse_invocation(rest)?;
+            Ok(Statement::Run { name, args })
         }
         "claim" => {
             let (head, constant) = rest.rsplit_once(" constant ").ok_or_else(|| {
@@ -753,6 +761,33 @@ fn execute(
                 println!("fit {target} from {from}: {accepted} law(s) accepted");
             }
             Ok(false)
+        }
+
+        Statement::Run { name, args } => {
+            // `run` is generic Eigenstate procedure invocation, not an
+            // admission operation. Any gate refusal made by the procedure is
+            // still reported through the ordinary refusal count.
+            let (value, refused, erasure) = {
+                let mut machine = Machine::new(knowledge, store, provenance, raw);
+                if !machine.has_function(name) {
+                    return refuse(
+                        store,
+                        provenance,
+                        raw,
+                        &format!("no evaluation procedure named '{name}'"),
+                    );
+                }
+                let value = machine.call(name, args.clone())?;
+                let refused = machine.refusals() > 0;
+                let erasure = machine.erasure_cost();
+                (value, refused, erasure)
+            };
+            println!("run {name}: {}", value_text(&value)?);
+            println!(
+                "erasure: {} event(s), {} bit(s)",
+                erasure.events, erasure.bits
+            );
+            Ok(refused)
         }
 
         Statement::Claim {

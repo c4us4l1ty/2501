@@ -49,6 +49,17 @@ const ALLOCATION_BUDGET: u64 = 20_000_000;
 const MAX_DEPTH: usize = 64;
 const MAX_RANGE: i64 = 100_000;
 
+/// Abstract erasure accounting for evaluator binding overwrites.
+///
+/// This is a conservative software model, not a measurement of entropy or
+/// heat. The encoding is documented in `value_bits`; callers must not interpret
+/// the resulting count as a physical Landauer energy measurement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ErasureCost {
+    pub events: u64,
+    pub bits: u64,
+}
+
 /// The number of nodes in a value: each list and each atom counts one.
 fn node_count(value: &Value) -> u64 {
     let mut count = 0_u64;
@@ -60,6 +71,30 @@ fn node_count(value: &Value) -> u64 {
         }
     }
     count
+}
+
+/// Bits in the abstract encoding used by the erasure counter:
+/// a 64-bit length/tag for symbols and lists, 64 bits for integers and
+/// binary64 numbers, one bit for booleans, and zero for `none`. List and
+/// symbol payloads are included recursively. This is an accounting convention,
+/// not a claim that every value has that much physical entropy.
+fn value_bits(value: &Value) -> u64 {
+    match value {
+        Value::Sym(text) => (text.len() as u64).saturating_mul(8).saturating_add(64),
+        Value::Int(_) | Value::Num(_) => 64,
+        Value::Bool(_) => 1,
+        Value::None => 0,
+        Value::List(items) => items
+            .iter()
+            .fold(64_u64, |total, item| total.saturating_add(value_bits(item))),
+    }
+}
+
+impl ErasureCost {
+    fn erase(&mut self, value: &Value) {
+        self.events = self.events.saturating_add(1);
+        self.bits = self.bits.saturating_add(value_bits(value));
+    }
 }
 
 /// Records a refused statement or candidate and reports it.
@@ -86,6 +121,7 @@ pub struct Machine<'a> {
     fuel: u64,
     allocated: u64,
     depth: usize,
+    erasure: ErasureCost,
 }
 
 impl<'a> Machine<'a> {
@@ -105,7 +141,12 @@ impl<'a> Machine<'a> {
             fuel: FUEL,
             allocated: 0,
             depth: 0,
+            erasure: ErasureCost::default(),
         }
+    }
+
+    pub fn erasure_cost(&self) -> ErasureCost {
+        self.erasure
     }
 
     pub fn has_function(&self, name: &str) -> bool {
@@ -151,6 +192,10 @@ impl<'a> Machine<'a> {
         }
     }
 
+    fn erase_value(&mut self, value: &Value) {
+        self.erasure.erase(value);
+    }
+
     /// Counts the nodes of a value that a call builds or passes. Stops the
     /// call when the total would exceed ALLOCATION_BUDGET.
     fn charge(&mut self, value: &Value) -> Result<(), String> {
@@ -192,7 +237,11 @@ impl<'a> Machine<'a> {
         self.tick()?;
         match statement {
             Stmt::Let(name, expr) => {
+                let previous = env.get(name).cloned();
                 let value = self.eval(expr, env)?;
+                if let Some(old) = previous {
+                    self.erase_value(&old);
+                }
                 env.insert(name.clone(), value);
                 Ok(Flow::Normal)
             }
@@ -215,7 +264,11 @@ impl<'a> Machine<'a> {
                         return Ok(Flow::Normal);
                     }
                 }
+                let previous = env.get(name).cloned();
                 let value = self.eval(expr, env)?;
+                if let Some(old) = previous {
+                    self.erase_value(&old);
+                }
                 env.insert(name.clone(), value);
                 Ok(Flow::Normal)
             }
@@ -239,6 +292,10 @@ impl<'a> Machine<'a> {
                     other => return Err(format!("'for' needs a list, not {}", other.kind())),
                 };
                 for item in items {
+                    let previous = env.get(var).cloned();
+                    if let Some(old) = previous {
+                        self.erase_value(&old);
+                    }
                     env.insert(var.clone(), item);
                     if let Flow::Return(value) = self.exec_block(body, env)? {
                         return Ok(Flow::Return(value));
@@ -943,6 +1000,31 @@ pub fn derive_outcome(value: &Value) -> Result<(String, i64), String> {
     }
 }
 
+/// Renders a value returned by an admitted `.es` procedure for a top-level
+/// `run` statement. Non-finite numbers are rejected rather than printed as
+/// misleading model results.
+pub fn value_text(value: &Value) -> Result<String, String> {
+    match value {
+        Value::Sym(text) => Ok(text.clone()),
+        Value::Int(number) => Ok(number.to_string()),
+        Value::Num(number) => {
+            if !number.is_finite() {
+                return Err("the evaluation returned a non-finite number".to_owned());
+            }
+            Ok(format_number(*number))
+        }
+        Value::Bool(flag) => Ok(if *flag { "true" } else { "false" }.to_owned()),
+        Value::None => Ok("none".to_owned()),
+        Value::List(items) => {
+            let mut parts = Vec::with_capacity(items.len());
+            for item in items {
+                parts.push(value_text(item)?);
+            }
+            Ok(format!("[{}]", parts.join(", ")))
+        }
+    }
+}
+
 /// The printed form of a query goal under an answer's substitution.
 pub fn answer_text(goals: &[Atom], subst: &Subst) -> Vec<String> {
     goals
@@ -1022,6 +1104,22 @@ mod tests {
             .expect("gate runs");
         assert_eq!(outcome, sym("admitted"));
         assert!(knowledge.fact("is_a(copper,conductor)").is_some());
+    }
+
+    #[test]
+    fn erasure_accounting_counts_overwritten_bindings() {
+        let store = store_in("erasure");
+        let mut knowledge = Knowledge::default();
+        let source = "def f()\n  let x = 1\n  let x = 2\n  set x = 3\n  return x\nend\n";
+        let function = parse_function(source).expect("parses");
+        knowledge.insert_function("f", source.to_owned(), std::rc::Rc::new(function));
+        let mut machine = Machine::new(&mut knowledge, &store, "test:erasure", "run f()");
+        assert_eq!(machine.call("f", Vec::new()).expect("runs"), Value::Int(3));
+        let cost = machine.erasure_cost();
+        assert_eq!(cost.events, 2);
+        assert_eq!(cost.bits, 128);
+        assert_eq!(value_bits(&Value::Bool(true)), 1);
+        assert_eq!(value_bits(&Value::Sym("ab".to_owned())), 80);
     }
 
     #[test]

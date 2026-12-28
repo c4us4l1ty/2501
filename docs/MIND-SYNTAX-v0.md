@@ -23,7 +23,7 @@ Non-normative examples live in `eigenstate/examples/mind/`. The tests in `eigens
 | Variable | identifier starting with an uppercase letter | `X`, `Prop` |
 | Constant | identifier starting with a lowercase letter or a digit | `copper`, `100` |
 
-Reserved words: `mind given revise define ask end fact rule query derive use forbid explain`. Unit names are also reserved as quantity names.
+Reserved words: `mind given revise define ask end fact rule query derive use forbid explain observe fit claim laws run`. Unit names are also reserved as quantity names.
 
 Units: `kg g m km s min N J W`. A unit expression uses `*`, `/`, and integer `^`, for example `m/s^2`. A literal with a unit appears only in `given` and `revise`.
 
@@ -67,6 +67,16 @@ The fit searches exponents from -2 to 2. A `claim` may state any integer exponen
 **Fitting.** `lib/fit.es` tries each exponent vector in a fixed order. For each, it computes the constant that each observation implies, that is the target value divided by the monomial of the inputs, and takes their mean. It offers that claim to the gate. The gate checks every observation that measures all the variables against the mean, within the tolerance. So one observation that disagrees beyond 1% still refutes the law, whichever observation it is. Averaging means measurement noise within the tolerance does not decide the constant. A refused candidate is recorded, which is the negative knowledge. Those refusals do not make the run exit 1, because a search is expected to reject most of its candidates. A `claim` refusal does exit 1.
 
 An admitted law reports the largest disagreement among its observations, for example `largest disagreement 0.81%`. The mean is stored in full precision. A `claim` that restates the stored constant within 1% is treated as the same law, as described above. A `claim` beyond 1% is refused, and the refusal names the stored value.
+
+### Procedure evaluation (prototype)
+
+| Statement | Meaning |
+| --- | --- |
+| `run <name>(<literal>, ...)` | Invoke an admitted `.es` definition with literal arguments and print its returned value. Arguments may be nested lists of literals; top-level expressions and variables are not evaluated. |
+
+`run` is generic Eigenstate procedure invocation, not an admission operation. The procedure must already be admitted; an unknown name is refused. A `run` does not write an evaluation record or admit its return value as a model, fact, or law. Any admission refusal made inside the procedure still counts as a refusal, and a non-finite numeric result is an error. Evaluation results are output only unless a future version explicitly records them. Each `run` also prints an abstract erasure event/bit count; its encoding and limitations are specified in [`THERMODYNAMIC-COST.md`](THERMODYNAMIC-COST.md), and it is not a physical energy measurement.
+
+`lib/model.es` provides a restricted RK4 damped-oscillator `simulate` procedure and an `evaluate` procedure. The latter accepts observation ids and trajectory indices, so selected held-out records can be evaluated without using them for fitting. Its numeric arguments are SI values; `run` itself does not check parameter units. These fixtures demonstrate an explicitly parameterized evaluator, not blind discovery or general model admission.
 
 ### Relations and inference
 

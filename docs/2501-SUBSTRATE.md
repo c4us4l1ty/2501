@@ -1,6 +1,6 @@
 # Project 2501 on Eigenstate: the substrate
 
-**Status:** S0, S1, S2, and S3 (the in-house physics task suite) are implemented in `eigenstate/src/mind/`, with the reasoning and fitting in `.es`. The architecture is named **2501**: its capabilities are `.es` programs and libraries, while Rust is only the Eigenstate toolchain. Verified in this workspace with Rust/Cargo 1.88.0 from `@rustbin`: `cargo test --locked` passed all 108 tests. The grammar is the contract in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md). The staged plan is tracked in [`ROADMAP.md`](ROADMAP.md).
+**Status:** S0, S1, S2, and S3 (the in-house physics task suite) are implemented in `eigenstate/src/mind/`, with the reasoning and fitting in `.es`. The architecture is named **2501**: its capabilities are `.es` programs and libraries, while Rust is only the Eigenstate toolchain. Verified in this workspace with Rust/Cargo 1.88.0 from `@rustbin`: `cargo test --locked` passed all 112 tests. The grammar is the contract in [`MIND-SYNTAX-v0.md`](MIND-SYNTAX-v0.md). The staged plan is tracked in [`ROADMAP.md`](ROADMAP.md).
 
 ## 1. Position
 

@@ -348,6 +348,18 @@ fn text(output: &Output) -> String {
     )
 }
 
+fn erasure_bits(output: &str) -> u64 {
+    let line = output
+        .lines()
+        .find(|line| line.starts_with("erasure: "))
+        .expect("run must report its abstract erasure cost");
+    line.split(", ")
+        .nth(1)
+        .and_then(|field| field.strip_suffix(" bit(s)"))
+        .and_then(|number| number.parse().ok())
+        .expect("erasure output must contain a bit count")
+}
+
 #[test]
 fn query_answers_must_refer_to_admitted_facts() {
     let store = fresh_store("fake-query");
@@ -494,6 +506,127 @@ fn no_admissible_candidate_is_a_valid_answer() {
         "{out}"
     );
     assert!(out.contains("laws: none admitted"), "{out}");
+}
+
+#[test]
+fn damped_oscillator_negative_control_does_not_claim_discovery() {
+    let store = fresh_store("damped-negative");
+    let output = run(&store, &["examples/mind/damped_oscillator_negative.es"]);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert!(
+        out.contains("fit position from time, velocity, mass: no admissible candidate"),
+        "{out}"
+    );
+    assert!(out.contains("laws: none admitted"), "{out}");
+    assert!(!out.contains("admitted: law"), "{out}");
+    assert!(!out.contains("law(s) accepted"), "{out}");
+
+    let log = fs::read_to_string(store.join("events.log")).expect("event log");
+    assert!(
+        !log.lines().any(|line| line.starts_with("law\t")),
+        "the negative control must not admit a law"
+    );
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn executable_model_evaluates_held_out_observations() {
+    let store = fresh_store("model-eval");
+    let training = run(&store, &["tests/model/train.es"]);
+    let train_out = text(&training);
+    assert!(training.status.success(), "{train_out}");
+    assert!(train_out.contains("run evaluate:"), "{train_out}");
+    // Independently computed RK4 values at the training indices.
+    assert!(
+        train_out.contains("[train_1, 1.331854, 1.331863,"),
+        "{train_out}"
+    );
+    assert!(!train_out.contains("held_"), "{train_out}");
+
+    // A fresh process sees only the training history plus the reserved
+    // held-out observations. The evaluator selects the latter by stable id.
+    let held = run(&store, &["tests/model/held_out.es"]);
+    let held_out = text(&held);
+    assert!(held.status.success(), "{held_out}");
+    assert!(held_out.contains("run evaluate:"), "{held_out}");
+    assert!(
+        held_out.contains("[held_4, 0.448126, 0.448126,"),
+        "{held_out}"
+    );
+    assert!(
+        held_out.contains("[held_5, 0.305872, 0.305872,"),
+        "{held_out}"
+    );
+    assert!(!held_out.contains("missing"), "{held_out}");
+
+    let log = fs::read_to_string(store.join("events.log")).expect("event log");
+    assert!(!log.lines().any(|line| line.starts_with("run\t")));
+    assert!(!log.lines().any(|line| line.starts_with("law\t")));
+
+    let missing = run_temp(&store, "model-missing", "mind missing\nrun absent()\nend\n");
+    assert_eq!(missing.status.code(), Some(1), "{}", text(&missing));
+    assert!(
+        text(&missing).contains("no evaluation procedure named 'absent'"),
+        "{}",
+        text(&missing)
+    );
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn thermodynamic_solver_comparison_verifies_the_same_conclusion() {
+    let dense_store = fresh_store("thermo-dense");
+    let dense = run(&dense_store, &["tests/thermo/dense.es"]);
+    let dense_out = text(&dense);
+    assert!(dense.status.success(), "{dense_out}");
+    assert!(
+        dense_out.contains("derived: has_property(copper,conducts_electricity)"),
+        "{dense_out}"
+    );
+    assert!(
+        dense_out.contains("answer: has_property(copper,conducts_electricity)"),
+        "{dense_out}"
+    );
+
+    let sparse_store = fresh_store("thermo-sparse");
+    let sparse = run(&sparse_store, &["tests/thermo/sparse.es"]);
+    let sparse_out = text(&sparse);
+    assert!(sparse.status.success(), "{sparse_out}");
+    assert!(
+        sparse_out.contains("derived: has_property(copper,conducts_electricity)"),
+        "{sparse_out}"
+    );
+    assert!(
+        sparse_out.contains("answer: has_property(copper,conducts_electricity)"),
+        "{sparse_out}"
+    );
+
+    let dense_derived = dense_out
+        .lines()
+        .filter(|line| line.starts_with("derived: "))
+        .count();
+    let sparse_derived = sparse_out
+        .lines()
+        .filter(|line| line.starts_with("derived: "))
+        .count();
+    assert_eq!(dense_derived, 1, "{dense_out}");
+    assert_eq!(sparse_derived, 1, "{sparse_out}");
+
+    // Each run verifies one conclusion, so its abstract erasure bits per
+    // verified conclusion are the reported bit total. Do not assume that the
+    // event-driven implementation must win this accounting model.
+    let dense_bits = erasure_bits(&dense_out);
+    let sparse_bits = erasure_bits(&sparse_out);
+    assert!(dense_bits > 0, "{dense_out}");
+    assert!(sparse_bits > 0, "{sparse_out}");
+    assert_ne!(
+        dense_bits, sparse_bits,
+        "the counter must distinguish the two solver implementations"
+    );
+
+    let _ = fs::remove_dir_all(&dense_store);
+    let _ = fs::remove_dir_all(&sparse_store);
 }
 
 #[test]

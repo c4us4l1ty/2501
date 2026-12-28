@@ -495,6 +495,51 @@ fn is_word(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Parses a procedure invocation used by the top-level `run` statement.
+/// Arguments are literal values or lists of literal values; they are not
+/// evaluated in an environment because a mind program has no local scope.
+pub fn parse_invocation(text: &str) -> Result<(String, Vec<Value>), String> {
+    let mut parser = Parser::new(tokenize(text)?);
+    let name = match parser.advance() {
+        Some(Tok::Word(word))
+            if is_word(&word)
+                && !RESERVED.contains(&word.as_str())
+                && word.starts_with(|c: char| c.is_ascii_lowercase()) =>
+        {
+            word
+        }
+        _ => return Err("expected a lowercase procedure name".to_owned()),
+    };
+    parser.expect_punct("(")?;
+    let mut args = Vec::new();
+    if !parser.eat_punct(")") {
+        loop {
+            let expr = parser.or_expr()?;
+            args.push(literal_value(&expr)?);
+            if parser.eat_punct(")") {
+                break;
+            }
+            parser.expect_punct(",")?;
+        }
+    }
+    parser.finish()?;
+    Ok((name, args))
+}
+
+fn literal_value(expr: &Expr) -> Result<Value, String> {
+    match expr {
+        Expr::Lit(value) => Ok(value.clone()),
+        Expr::List(items) => {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(literal_value(item)?);
+            }
+            Ok(Value::List(values))
+        }
+        _ => Err("run arguments must be literal values or lists of literals".to_owned()),
+    }
+}
+
 /// Parses one definition: `def name(params)`, its body, and a final `end`.
 /// The text may contain comments and blank lines.
 pub fn parse_function(source: &str) -> Result<Function, String> {
