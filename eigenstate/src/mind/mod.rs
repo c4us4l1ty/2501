@@ -21,6 +21,7 @@ pub mod fit;
 pub mod knowledge;
 pub mod lang;
 pub mod logic;
+pub mod model;
 pub mod sha256;
 pub mod store;
 pub mod units;
@@ -30,18 +31,36 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use engine::{answer_text, answers_from, derive_outcome, goals_value, refuse, Machine};
+use engine::{answer_text, answers_from, derive_outcome, goals_value, refuse, value_text, Machine};
 use fit::{check_law, describe_claim, is_positive, Measured, Observation};
 use knowledge::{Belief, Definition, Fact, Knowledge, Origin, RuleDef};
-use lang::{parse_function, strip_comment, Function, Value};
+use lang::{parse_function, parse_isolated_invocation, strip_comment, Function, Value};
 use logic::{Arg, Atom};
 use store::Store;
 use units::{dims_text, format_number, is_unit_name, parse_magnitude, parse_unit_expr};
 
 const DEFAULT_STORE: &str = ".eigenstate-mind";
-const KEYWORDS: [&str; 17] = [
-    "mind", "given", "revise", "define", "ask", "end", "fact", "rule", "query", "derive", "use",
-    "forbid", "explain", "observe", "fit", "claim", "laws",
+const KEYWORDS: [&str; 20] = [
+    "mind",
+    "given",
+    "revise",
+    "define",
+    "ask",
+    "end",
+    "fact",
+    "rule",
+    "query",
+    "derive",
+    "use",
+    "forbid",
+    "explain",
+    "observe",
+    "fit",
+    "claim",
+    "laws",
+    "models",
+    "run",
+    "run_isolated",
 ];
 const MAX_DERIVE_BUDGET: usize = 1000;
 const MAX_USE_DEPTH: usize = 8;
@@ -89,6 +108,15 @@ enum Statement {
         target: String,
         inputs: Vec<String>,
     },
+    Run {
+        name: String,
+        args: Vec<Value>,
+    },
+    RunIsolated {
+        training_ids: Vec<String>,
+        training: (String, Vec<Value>),
+        continuation: (String, Vec<Value>),
+    },
     Claim {
         target: String,
         inputs: Vec<String>,
@@ -96,6 +124,7 @@ enum Statement {
         constant: f64,
     },
     Laws,
+    Models,
     Def {
         name: String,
         source: String,
@@ -395,6 +424,30 @@ fn parse_statement(keyword: &str, rest: &str) -> Result<Statement, String> {
             let inputs = checked_names(inputs)?;
             Ok(Statement::Fit { target, inputs })
         }
+        "run" => {
+            let (name, args) = lang::parse_invocation(rest)?;
+            Ok(Statement::Run { name, args })
+        }
+        "run_isolated" => {
+            let lang::IsolatedInvocation {
+                training_ids,
+                training,
+                continuation,
+            } = parse_isolated_invocation(rest)?;
+            let training_ids = training_ids
+                .into_iter()
+                .map(|id| checked_name(&id))
+                .collect::<Result<Vec<String>, String>>()?;
+            if training_ids.is_empty() {
+                return Err("run_isolated needs at least one training observation id".to_owned());
+            }
+            reject_repeats(&training_ids)?;
+            Ok(Statement::RunIsolated {
+                training_ids,
+                training,
+                continuation,
+            })
+        }
         "claim" => {
             let (head, constant) = rest.rsplit_once(" constant ").ok_or_else(|| {
                 "expected 'claim <target> from <name>^<n>, ... constant <number>'".to_owned()
@@ -437,6 +490,12 @@ fn parse_statement(keyword: &str, rest: &str) -> Result<Statement, String> {
                 return Err("'laws' takes no arguments".to_owned());
             }
             Ok(Statement::Laws)
+        }
+        "models" => {
+            if !rest.is_empty() {
+                return Err("'models' takes no arguments".to_owned());
+            }
+            Ok(Statement::Models)
         }
         "query" => Ok(Statement::Query {
             goals: logic::parse_conjunction(rest)?,
@@ -755,6 +814,89 @@ fn execute(
             Ok(false)
         }
 
+        Statement::Run { name, args } => {
+            // `run` is generic Eigenstate procedure invocation, not an
+            // admission operation. Any gate refusal made by the procedure is
+            // still reported through the ordinary refusal count.
+            let (value, refused, erasure) = {
+                let mut machine = Machine::new(knowledge, store, provenance, raw);
+                if !machine.has_function(name) {
+                    return refuse(
+                        store,
+                        provenance,
+                        raw,
+                        &format!("no evaluation procedure named '{name}'"),
+                    );
+                }
+                let value = machine.call(name, args.clone())?;
+                let refused = machine.refusals() > 0;
+                let erasure = machine.erasure_cost();
+                (value, refused, erasure)
+            };
+            println!("run {name}: {}", value_text(&value)?);
+            println!(
+                "erasure: {} event(s), {} bit(s)",
+                erasure.events, erasure.bits
+            );
+            Ok(refused)
+        }
+
+        Statement::RunIsolated {
+            training_ids,
+            training,
+            continuation,
+        } => {
+            let allowed = training_ids.iter().cloned().collect::<BTreeSet<String>>();
+            let mut isolated_knowledge = knowledge.isolated_observation_view(&allowed);
+            let (candidate, isolated_refused, fuel, allocated, erasure) = {
+                let mut machine =
+                    Machine::new_isolated(&mut isolated_knowledge, store, provenance, raw, allowed);
+                if !machine.has_function(&training.0) {
+                    return refuse(
+                        store,
+                        provenance,
+                        raw,
+                        &format!("no evaluation procedure named '{}'", training.0),
+                    );
+                }
+                let value = machine.call(&training.0, training.1.clone())?;
+                let refused = machine.refusals() > 0;
+                let (fuel, allocated) = machine.remaining_budget();
+                let erasure = machine.erasure_cost();
+                (value, refused, fuel, allocated, erasure)
+            };
+            println!("isolated {}: {}", training.0, value_text(&candidate)?);
+
+            // The continuation is the explicit authorization to use the full
+            // observation set. It receives the isolated result as argument 0.
+            let (value, continuation_refused, erasure) = {
+                let mut machine = Machine::new_continuation(
+                    knowledge, store, provenance, raw, fuel, allocated, erasure,
+                );
+                if !machine.has_function(&continuation.0) {
+                    return refuse(
+                        store,
+                        provenance,
+                        raw,
+                        &format!("no evaluation procedure named '{}'", continuation.0),
+                    );
+                }
+                let mut args = Vec::with_capacity(continuation.1.len() + 1);
+                args.push(candidate);
+                args.extend(continuation.1.clone());
+                let value = machine.call(&continuation.0, args)?;
+                let refused = machine.refusals() > 0;
+                let erasure = machine.erasure_cost();
+                (value, refused, erasure)
+            };
+            println!("run {}: {}", continuation.0, value_text(&value)?);
+            println!(
+                "erasure: {} event(s), {} bit(s)",
+                erasure.events, erasure.bits
+            );
+            Ok(isolated_refused || continuation_refused)
+        }
+
         Statement::Claim {
             target,
             inputs,
@@ -790,6 +932,24 @@ fn execute(
                         law.provenance
                     ),
                 }
+            }
+            Ok(false)
+        }
+
+        Statement::Models => {
+            let models = knowledge.models();
+            if models.is_empty() {
+                println!("models: none admitted");
+            }
+            for (id, model) in models {
+                println!(
+                    "model {id}: target {}; inputs [{}]; training [{}]; held-out [{}]; from {}",
+                    model.target,
+                    model.inputs.join(", "),
+                    model.training.join(", "),
+                    model.held_out.join(", "),
+                    model.provenance
+                );
             }
             Ok(false)
         }

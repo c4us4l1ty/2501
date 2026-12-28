@@ -15,11 +15,12 @@ use super::fit::{check_law, describe_claim, law_key, Law, TOLERANCE};
 use super::knowledge::{arg_names, is_variable_name, Fact, Knowledge, Origin, RuleDef};
 use super::lang::{BinOp, Expr, Function, Stmt, Value};
 use super::logic::{self, Arg, Atom, Subst};
+use super::model::{self, Model};
 use super::store::Store;
 use super::units::format_number;
 
 /// The names that library code may call without defining them.
-pub const BUILTINS: [&str; 15] = [
+pub const BUILTINS: [&str; 24] = [
     "facts",
     "rules",
     "match",
@@ -35,6 +36,37 @@ pub const BUILTINS: [&str; 15] = [
     "observations",
     "admit_law",
     "facts_for",
+    "abs",
+    "sqrt",
+    "exp",
+    "log",
+    "is_finite",
+    "replace",
+    "min",
+    "max",
+    "admit_model",
+];
+
+/// Builtins available while a procedure is running with an isolated
+/// observation view. Everything else that can expose knowledge or mutate the
+/// store is deliberately unavailable in this phase.
+const ISOLATED_BUILTINS: [&str; 16] = [
+    "range",
+    "len",
+    "item",
+    "tail",
+    "append",
+    "concat",
+    "pow",
+    "abs",
+    "sqrt",
+    "exp",
+    "log",
+    "is_finite",
+    "replace",
+    "min",
+    "max",
+    "observations",
 ];
 
 /// Ceiling on evaluation steps for one call from a statement. A runaway
@@ -49,6 +81,17 @@ const ALLOCATION_BUDGET: u64 = 20_000_000;
 const MAX_DEPTH: usize = 64;
 const MAX_RANGE: i64 = 100_000;
 
+/// Abstract erasure accounting for evaluator binding overwrites.
+///
+/// This is a conservative software model, not a measurement of entropy or
+/// heat. The encoding is documented in `value_bits`; callers must not interpret
+/// the resulting count as a physical Landauer energy measurement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ErasureCost {
+    pub events: u64,
+    pub bits: u64,
+}
+
 /// The number of nodes in a value: each list and each atom counts one.
 fn node_count(value: &Value) -> u64 {
     let mut count = 0_u64;
@@ -60,6 +103,30 @@ fn node_count(value: &Value) -> u64 {
         }
     }
     count
+}
+
+/// Bits in the abstract encoding used by the erasure counter:
+/// a 64-bit length/tag for symbols and lists, 64 bits for integers and
+/// binary64 numbers, one bit for booleans, and zero for `none`. List and
+/// symbol payloads are included recursively. This is an accounting convention,
+/// not a claim that every value has that much physical entropy.
+fn value_bits(value: &Value) -> u64 {
+    match value {
+        Value::Sym(text) => (text.len() as u64).saturating_mul(8).saturating_add(64),
+        Value::Int(_) | Value::Num(_) => 64,
+        Value::Bool(_) => 1,
+        Value::None => 0,
+        Value::List(items) => items
+            .iter()
+            .fold(64_u64, |total, item| total.saturating_add(value_bits(item))),
+    }
+}
+
+impl ErasureCost {
+    fn erase(&mut self, value: &Value) {
+        self.events = self.events.saturating_add(1);
+        self.bits = self.bits.saturating_add(value_bits(value));
+    }
 }
 
 /// Records a refused statement or candidate and reports it.
@@ -86,6 +153,10 @@ pub struct Machine<'a> {
     fuel: u64,
     allocated: u64,
     depth: usize,
+    erasure: ErasureCost,
+    /// `None` is the ordinary unrestricted machine. `Some` is the exact set of
+    /// observation ids visible to an isolated training procedure.
+    observation_ids: Option<BTreeSet<String>>,
 }
 
 impl<'a> Machine<'a> {
@@ -105,7 +176,51 @@ impl<'a> Machine<'a> {
             fuel: FUEL,
             allocated: 0,
             depth: 0,
+            erasure: ErasureCost::default(),
+            observation_ids: None,
         }
+    }
+
+    /// Construct a training-phase machine. Only the supplied observation ids
+    /// can be returned by `observations`; knowledge-exposing and state-changing
+    /// builtins are rejected by `builtin`.
+    pub fn new_isolated(
+        knowledge: &'a mut Knowledge,
+        store: &'a Store,
+        provenance: &str,
+        raw: &str,
+        observation_ids: BTreeSet<String>,
+    ) -> Machine<'a> {
+        let mut machine = Machine::new(knowledge, store, provenance, raw);
+        machine.observation_ids = Some(observation_ids);
+        machine
+    }
+
+    /// Continue a two-phase statement without resetting its per-statement
+    /// fuel, allocation, or erasure accounting.
+    pub fn new_continuation(
+        knowledge: &'a mut Knowledge,
+        store: &'a Store,
+        provenance: &str,
+        raw: &str,
+        fuel: u64,
+        allocated: u64,
+        erasure: ErasureCost,
+    ) -> Machine<'a> {
+        let mut machine = Machine::new(knowledge, store, provenance, raw);
+        machine.fuel = fuel;
+        machine.allocated = allocated;
+        machine.erasure = erasure;
+        machine
+    }
+
+    /// Remaining fuel and cumulative allocation for a two-phase statement.
+    pub fn remaining_budget(&self) -> (u64, u64) {
+        (self.fuel, self.allocated)
+    }
+
+    pub fn erasure_cost(&self) -> ErasureCost {
+        self.erasure
     }
 
     pub fn has_function(&self, name: &str) -> bool {
@@ -151,6 +266,10 @@ impl<'a> Machine<'a> {
         }
     }
 
+    fn erase_value(&mut self, value: &Value) {
+        self.erasure.erase(value);
+    }
+
     /// Counts the nodes of a value that a call builds or passes. Stops the
     /// call when the total would exceed ALLOCATION_BUDGET.
     fn charge(&mut self, value: &Value) -> Result<(), String> {
@@ -192,7 +311,11 @@ impl<'a> Machine<'a> {
         self.tick()?;
         match statement {
             Stmt::Let(name, expr) => {
+                let previous = env.get(name).cloned();
                 let value = self.eval(expr, env)?;
+                if let Some(old) = previous {
+                    self.erase_value(&old);
+                }
                 env.insert(name.clone(), value);
                 Ok(Flow::Normal)
             }
@@ -215,7 +338,11 @@ impl<'a> Machine<'a> {
                         return Ok(Flow::Normal);
                     }
                 }
+                let previous = env.get(name).cloned();
                 let value = self.eval(expr, env)?;
+                if let Some(old) = previous {
+                    self.erase_value(&old);
+                }
                 env.insert(name.clone(), value);
                 Ok(Flow::Normal)
             }
@@ -239,6 +366,10 @@ impl<'a> Machine<'a> {
                     other => return Err(format!("'for' needs a list, not {}", other.kind())),
                 };
                 for item in items {
+                    let previous = env.get(var).cloned();
+                    if let Some(old) = previous {
+                        self.erase_value(&old);
+                    }
                     env.insert(var.clone(), item);
                     if let Flow::Return(value) = self.exec_block(body, env)? {
                         return Ok(Flow::Return(value));
@@ -316,7 +447,32 @@ impl<'a> Machine<'a> {
             BinOp::Eq | BinOp::Ne => {
                 let a = self.eval(left, env)?;
                 let b = self.eval(right, env)?;
-                Ok(Value::Bool((a == b) == (op == BinOp::Eq)))
+                // Numeric values compare by value even when one is an integer
+                // literal and the other came from a binary64 observation.
+                let equal = match (as_number(&a), as_number(&b)) {
+                    (Some(x), Some(y)) => x == y,
+                    _ => a == b,
+                };
+                Ok(Value::Bool(equal == (op == BinOp::Eq)))
+            }
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let a = self.eval(left, env)?;
+                let b = self.eval(right, env)?;
+                let (Some(x), Some(y)) = (as_number(&a), as_number(&b)) else {
+                    return Err(format!(
+                        "ordered comparison needs numbers, not {} and {}",
+                        a.kind(),
+                        b.kind()
+                    ));
+                };
+                let result = match op {
+                    BinOp::Lt => x < y,
+                    BinOp::Le => x <= y,
+                    BinOp::Gt => x > y,
+                    BinOp::Ge => x >= y,
+                    _ => unreachable!(),
+                };
+                Ok(Value::Bool(result))
             }
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
                 let a = self.eval(left, env)?;
@@ -336,6 +492,11 @@ impl<'a> Machine<'a> {
     fn builtin(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
         if !BUILTINS.contains(&name) {
             return Err(format!("'{name}' is not defined"));
+        }
+        if self.observation_ids.is_some() && !ISOLATED_BUILTINS.contains(&name) {
+            return Err(format!(
+                "builtin '{name}' is not available in an isolated observation view"
+            ));
         }
         let wrong = || format!("'{name}' was given arguments of the wrong kind or number");
         match (name, args) {
@@ -381,10 +542,61 @@ impl<'a> Machine<'a> {
                 }
                 Ok(Value::Num(base.powi(*exponent as i32)))
             }
+            ("abs", [value]) => {
+                let number = as_number(value)
+                    .ok_or_else(|| format!("abs needs a number, not {}", value.kind()))?;
+                Ok(Value::Num(number.abs()))
+            }
+            ("sqrt", [value]) => {
+                let number = as_number(value)
+                    .ok_or_else(|| format!("sqrt needs a number, not {}", value.kind()))?;
+                if number < 0.0 || !number.is_finite() {
+                    return Ok(Value::None);
+                }
+                Ok(math_or_none(number.sqrt()))
+            }
+            ("exp", [value]) => {
+                let number = as_number(value)
+                    .ok_or_else(|| format!("exp needs a number, not {}", value.kind()))?;
+                Ok(math_or_none(number.exp()))
+            }
+            ("log", [value]) => {
+                let number = as_number(value)
+                    .ok_or_else(|| format!("log needs a number, not {}", value.kind()))?;
+                if number <= 0.0 || !number.is_finite() {
+                    return Ok(Value::None);
+                }
+                Ok(math_or_none(number.ln()))
+            }
+            ("is_finite", [value]) => Ok(Value::Bool(as_number(value).is_some_and(f64::is_finite))),
+            ("replace", [Value::List(items), Value::Int(index), value]) => {
+                let index = usize::try_from(*index)
+                    .ok()
+                    .filter(|index| *index < items.len())
+                    .ok_or_else(|| format!("replace index {index} is out of range"))?;
+                let mut out = items.clone();
+                out[index] = value.clone();
+                Ok(Value::List(out))
+            }
+            ("min", [left, right]) | ("max", [left, right]) => {
+                let a = as_number(left)
+                    .ok_or_else(|| format!("{name} needs numbers, not {}", left.kind()))?;
+                let b = as_number(right)
+                    .ok_or_else(|| format!("{name} needs numbers, not {}", right.kind()))?;
+                let result = if name == "min" { a.min(b) } else { a.max(b) };
+                finite_math_result(name, result)
+            }
             ("observations", [Value::List(vars)]) => {
                 let names = symbols(vars)?;
                 let mut out = Vec::new();
                 for (id, observation) in self.knowledge.observations_with(&names) {
+                    if self
+                        .observation_ids
+                        .as_ref()
+                        .is_some_and(|allowed| !allowed.contains(id))
+                    {
+                        continue;
+                    }
                     let pairs: Vec<Value> = observation
                         .values
                         .iter()
@@ -414,6 +626,43 @@ impl<'a> Machine<'a> {
                     })
                     .collect::<Result<Vec<i32>, String>>()?;
                 self.admit_law(target, &inputs, &exponents, constant)
+            }
+            (
+                "admit_model",
+                [Value::Sym(id), Value::Sym(target), Value::List(inputs), features, Value::List(coefficients), Value::List(training), Value::List(held), train_limit, held_limit],
+            ) => {
+                let inputs = symbols(inputs)?;
+                let coefficients = coefficients
+                    .iter()
+                    .map(|value| {
+                        as_number(value).ok_or_else(|| {
+                            format!("model coefficients must be numbers, not {}", value.kind())
+                        })
+                    })
+                    .collect::<Result<Vec<f64>, String>>()?;
+                let training = symbols(training)?;
+                let held = symbols(held)?;
+                let train_limit = as_number(train_limit).ok_or_else(|| {
+                    format!(
+                        "training limit must be a number, not {}",
+                        train_limit.kind()
+                    )
+                })?;
+                let held_limit = as_number(held_limit).ok_or_else(|| {
+                    format!("held-out limit must be a number, not {}", held_limit.kind())
+                })?;
+                self.admit_model(Model {
+                    id: id.clone(),
+                    target: target.clone(),
+                    inputs,
+                    features: features.clone(),
+                    coefficients,
+                    training,
+                    held_out: held,
+                    train_limit,
+                    held_limit,
+                    provenance: self.provenance.clone(),
+                })
             }
             ("facts_for", [goal, subst]) => facts_for(self.knowledge, goal, subst),
             ("apply", [term, subst]) => apply_term(term, subst),
@@ -577,6 +826,34 @@ impl<'a> Machine<'a> {
         Ok(Value::Bool(true))
     }
 
+    /// Admit an executable model only after the kernel has re-evaluated its
+    /// cited training and held-out evidence. The `.es` library proposes the
+    /// model; this method never fits or searches for one.
+    pub fn admit_model(&mut self, candidate: Model) -> Result<Value, String> {
+        if self.knowledge.model(&candidate.id).is_some() {
+            return self.refuse_candidate(&format!("model {} is already admitted", candidate.id));
+        }
+        let (training_metrics, held_metrics) = match model::verify_model(self.knowledge, &candidate)
+        {
+            Ok(metrics) => metrics,
+            Err(reason) => {
+                return self.refuse_candidate(&format!("model {}: {reason}", candidate.id));
+            }
+        };
+        let fields = model::record_fields(&candidate)?;
+        let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+        self.store.append(&fields)?;
+        self.knowledge
+            .insert_model(candidate.id.clone(), candidate.clone());
+        println!(
+            "admitted: model {} (training max {:.2}%, held-out max {:.2}%)",
+            candidate.id,
+            training_metrics.largest * 100.0,
+            held_metrics.largest * 100.0
+        );
+        Ok(Value::Bool(true))
+    }
+
     fn record(
         &mut self,
         pred: String,
@@ -617,6 +894,27 @@ fn as_number(value: &Value) -> Option<f64> {
         Value::Int(number) => Some(*number as f64),
         Value::Num(number) => Some(*number),
         _ => None,
+    }
+}
+
+/// Domain and overflow failures of the transcendental builtins are represented
+/// as `none`, allowing an `.es` search to reject a candidate without aborting.
+fn math_or_none(value: f64) -> Value {
+    if value.is_finite() {
+        Value::Num(value)
+    } else {
+        Value::None
+    }
+}
+
+/// Other numeric builtins reject non-finite results at the language boundary.
+/// Callers can still inspect an intermediate non-finite arithmetic value with
+/// `is_finite`, which is useful for rejecting a candidate without admitting it.
+fn finite_math_result(name: &str, value: f64) -> Result<Value, String> {
+    if value.is_finite() {
+        Ok(Value::Num(value))
+    } else {
+        Err(format!("{name} returned a non-finite number"))
     }
 }
 
@@ -943,6 +1241,31 @@ pub fn derive_outcome(value: &Value) -> Result<(String, i64), String> {
     }
 }
 
+/// Renders a value returned by an admitted `.es` procedure for a top-level
+/// `run` statement. Non-finite numbers are rejected rather than printed as
+/// misleading model results.
+pub fn value_text(value: &Value) -> Result<String, String> {
+    match value {
+        Value::Sym(text) => Ok(text.clone()),
+        Value::Int(number) => Ok(number.to_string()),
+        Value::Num(number) => {
+            if !number.is_finite() {
+                return Err("the evaluation returned a non-finite number".to_owned());
+            }
+            Ok(format_number(*number))
+        }
+        Value::Bool(flag) => Ok(if *flag { "true" } else { "false" }.to_owned()),
+        Value::None => Ok("none".to_owned()),
+        Value::List(items) => {
+            let mut parts = Vec::with_capacity(items.len());
+            for item in items {
+                parts.push(value_text(item)?);
+            }
+            Ok(format!("[{}]", parts.join(", ")))
+        }
+    }
+}
+
 /// The printed form of a query goal under an answer's substitution.
 pub fn answer_text(goals: &[Atom], subst: &Subst) -> Vec<String> {
     goals
@@ -1022,6 +1345,47 @@ mod tests {
             .expect("gate runs");
         assert_eq!(outcome, sym("admitted"));
         assert!(knowledge.fact("is_a(copper,conductor)").is_some());
+    }
+
+    #[test]
+    fn erasure_accounting_counts_overwritten_bindings() {
+        let store = store_in("erasure");
+        let mut knowledge = Knowledge::default();
+        let source = "def f()\n  let x = 1\n  let x = 2\n  set x = 3\n  return x\nend\n";
+        let function = parse_function(source).expect("parses");
+        knowledge.insert_function("f", source.to_owned(), std::rc::Rc::new(function));
+        let mut machine = Machine::new(&mut knowledge, &store, "test:erasure", "run f()");
+        assert_eq!(machine.call("f", Vec::new()).expect("runs"), Value::Int(3));
+        let cost = machine.erasure_cost();
+        assert_eq!(cost.events, 2);
+        assert_eq!(cost.bits, 128);
+        assert_eq!(value_bits(&Value::Bool(true)), 1);
+        assert_eq!(value_bits(&Value::Sym("ab".to_owned())), 80);
+    }
+
+    #[test]
+    fn numeric_builtins_and_replace_round_trip() {
+        let result = run_definition(
+            "numeric-builtins",
+            "def f()\n  let x = replace([1, 2], 1, 3)\n  return [x, 2 < 3, 3 >= 3, abs(0 - 2), sqrt(4), exp(0), log(1), min(2, 3), max(2, 3), is_finite(1), is_finite(none)]\nend\n",
+        )
+        .expect("numeric builtins run");
+        assert_eq!(
+            result,
+            Value::List(vec![
+                Value::List(vec![Value::Int(1), Value::Int(3)]),
+                Value::Bool(true),
+                Value::Bool(true),
+                Value::Num(2.0),
+                Value::Num(2.0),
+                Value::Num(1.0),
+                Value::Num(0.0),
+                Value::Num(2.0),
+                Value::Num(3.0),
+                Value::Bool(true),
+                Value::Bool(false),
+            ])
+        );
     }
 
     #[test]

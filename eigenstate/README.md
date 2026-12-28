@@ -42,6 +42,18 @@ node web/serve.mjs
 
 The page loads the example `.es` file, calls the local Rust evaluator through a same-origin endpoint, and displays the candidate results and evidence record. The endpoint accepts only the narrow `.es` declaration language; it does not execute submitted code.
 
+## Project 2501 mind prototypes
+
+`eigenstate mind` also runs the dimensioned knowledge substrate and the bounded S4a expression-induction experiment. The search and fitting are `.es` libraries; explicit model admission is checked again on replay. `run_isolated` provides a procedure-level training observation view and passes its result to an explicitly authorized continuation; ordinary library top-level execution remains a separate boundary. See `tests/induction/` for noisy affine and nonlinear fixtures, isolated and logical negative controls, hostile-view regressions, and promotion/replay examples. The protocol, measured results, and limitations are in `../docs/EXPRESSION-INDUCTION.md` and `../docs/MIND-SYNTAX-v0.md`.
+
+```sh
+cargo run --locked -- mind --store /tmp/2501-induce-multi tests/induction/multi.es
+cargo run --locked -- mind --store /tmp/2501-induce-promote tests/induction/promote.es
+cargo run --locked -- mind --store /tmp/2501-induce-isolated tests/induction/isolated.es
+```
+
+Use fresh store directories for repeated runs. These prototypes do not implement general blind discovery, physical-unit model composition, calibrated uncertainty, or model rollback.
+
 ## Deliberate limits
 
 - Two Earth elliptic period-return fixtures; no star catalogue, 4,000-light-year coordinates, or galaxy model.
