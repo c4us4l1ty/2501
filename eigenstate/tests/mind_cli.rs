@@ -348,6 +348,18 @@ fn text(output: &Output) -> String {
     )
 }
 
+fn erasure_bits(output: &str) -> u64 {
+    let line = output
+        .lines()
+        .find(|line| line.starts_with("erasure: "))
+        .expect("run must report its abstract erasure cost");
+    line.split(", ")
+        .nth(1)
+        .and_then(|field| field.strip_suffix(" bit(s)"))
+        .and_then(|number| number.parse().ok())
+        .expect("erasure output must contain a bit count")
+}
+
 #[test]
 fn query_answers_must_refer_to_admitted_facts() {
     let store = fresh_store("fake-query");
@@ -494,6 +506,441 @@ fn no_admissible_candidate_is_a_valid_answer() {
         "{out}"
     );
     assert!(out.contains("laws: none admitted"), "{out}");
+}
+
+#[test]
+fn damped_oscillator_negative_control_does_not_claim_discovery() {
+    let store = fresh_store("damped-negative");
+    let output = run(&store, &["examples/mind/damped_oscillator_negative.es"]);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert!(
+        out.contains("fit position from time, velocity, mass: no admissible candidate"),
+        "{out}"
+    );
+    assert!(out.contains("laws: none admitted"), "{out}");
+    assert!(!out.contains("admitted: law"), "{out}");
+    assert!(!out.contains("law(s) accepted"), "{out}");
+
+    let log = fs::read_to_string(store.join("events.log")).expect("event log");
+    assert!(
+        !log.lines().any(|line| line.starts_with("law\t")),
+        "the negative control must not admit a law"
+    );
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn executable_model_evaluates_held_out_observations() {
+    let store = fresh_store("model-eval");
+    let training = run(&store, &["tests/model/train.es"]);
+    let train_out = text(&training);
+    assert!(training.status.success(), "{train_out}");
+    assert!(train_out.contains("run evaluate:"), "{train_out}");
+    // Independently computed RK4 values at the training indices.
+    assert!(
+        train_out.contains("[train_1, 1.331854, 1.331863,"),
+        "{train_out}"
+    );
+    assert!(!train_out.contains("held_"), "{train_out}");
+
+    // A fresh process sees only the training history plus the reserved
+    // held-out observations. The evaluator selects the latter by stable id.
+    let held = run(&store, &["tests/model/held_out.es"]);
+    let held_out = text(&held);
+    assert!(held.status.success(), "{held_out}");
+    assert!(held_out.contains("run evaluate:"), "{held_out}");
+    assert!(
+        held_out.contains("[held_4, 0.448126, 0.448126,"),
+        "{held_out}"
+    );
+    assert!(
+        held_out.contains("[held_5, 0.305872, 0.305872,"),
+        "{held_out}"
+    );
+    assert!(!held_out.contains("missing"), "{held_out}");
+
+    let log = fs::read_to_string(store.join("events.log")).expect("event log");
+    assert!(!log.lines().any(|line| line.starts_with("run\t")));
+    assert!(!log.lines().any(|line| line.starts_with("law\t")));
+
+    let missing = run_temp(&store, "model-missing", "mind missing\nrun absent()\nend\n");
+    assert_eq!(missing.status.code(), Some(1), "{}", text(&missing));
+    assert!(
+        text(&missing).contains("no evaluation procedure named 'absent'"),
+        "{}",
+        text(&missing)
+    );
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn thermodynamic_solver_comparison_verifies_the_same_conclusion() {
+    let dense_store = fresh_store("thermo-dense");
+    let dense = run(&dense_store, &["tests/thermo/dense.es"]);
+    let dense_out = text(&dense);
+    assert!(dense.status.success(), "{dense_out}");
+    assert!(
+        dense_out.contains("derived: has_property(copper,conducts_electricity)"),
+        "{dense_out}"
+    );
+    assert!(
+        dense_out.contains("answer: has_property(copper,conducts_electricity)"),
+        "{dense_out}"
+    );
+
+    let sparse_store = fresh_store("thermo-sparse");
+    let sparse = run(&sparse_store, &["tests/thermo/sparse.es"]);
+    let sparse_out = text(&sparse);
+    assert!(sparse.status.success(), "{sparse_out}");
+    assert!(
+        sparse_out.contains("derived: has_property(copper,conducts_electricity)"),
+        "{sparse_out}"
+    );
+    assert!(
+        sparse_out.contains("answer: has_property(copper,conducts_electricity)"),
+        "{sparse_out}"
+    );
+
+    let dense_derived = dense_out
+        .lines()
+        .filter(|line| line.starts_with("derived: "))
+        .count();
+    let sparse_derived = sparse_out
+        .lines()
+        .filter(|line| line.starts_with("derived: "))
+        .count();
+    assert_eq!(dense_derived, 1, "{dense_out}");
+    assert_eq!(sparse_derived, 1, "{sparse_out}");
+
+    // Each run verifies one conclusion, so its abstract erasure bits per
+    // verified conclusion are the reported bit total. Do not assume that the
+    // event-driven implementation must win this accounting model.
+    let dense_bits = erasure_bits(&dense_out);
+    let sparse_bits = erasure_bits(&sparse_out);
+    assert!(dense_bits > 0, "{dense_out}");
+    assert!(sparse_bits > 0, "{sparse_out}");
+    assert_ne!(
+        dense_bits, sparse_bits,
+        "the counter must distinguish the two solver implementations"
+    );
+
+    let _ = fs::remove_dir_all(&dense_store);
+    let _ = fs::remove_dir_all(&sparse_store);
+}
+
+#[test]
+fn expression_induction_recovers_noisy_affine_model() {
+    let store = fresh_store("induction-affine");
+    let output = run(&store, &["tests/induction/multi.es"]);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert!(
+        out.contains("run induce_discover: [accepted")
+            && out.contains("[[const], [var, x], [var, z]]")
+            && out.contains("[1.199376, 0.799487, 0.301943]"),
+        "{out}"
+    );
+    // The constant and one-feature baselines are reported separately; they are
+    // not silently treated as the discovered model.
+    assert!(out.contains("[[[const]], [2.206868]"), "{out}");
+    assert!(out.contains("[[[add, [var, x], [var, z]]]"), "{out}");
+    let log = fs::read_to_string(store.join("events.log")).expect("event log");
+    assert!(!log.lines().any(|line| line.starts_with("law\t")));
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn expression_induction_recovers_nonlinear_trajectory() {
+    let store = fresh_store("induction-nonlinear");
+    let output = run(&store, &["tests/induction/nonlinear.es"]);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert!(
+        out.contains("run induce_discover: [accepted, [[[const], [exp, [neg, [var, tau]]]], [0.499676, 2.002611],"),
+        "{out}"
+    );
+    assert!(out.contains("[0.000564, 0.000468, 0.000662, 4]"), "{out}");
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn expression_induction_negative_control_and_invalid_features_are_safe() {
+    let negative_store = fresh_store("induction-negative");
+    let negative = run(&negative_store, &["tests/induction/negative.es"]);
+    let negative_out = text(&negative);
+    assert!(negative.status.success(), "{negative_out}");
+    assert!(
+        negative_out.contains("run induce_discover: [no admissible candidate"),
+        "{negative_out}"
+    );
+    assert!(
+        !negative_out.contains("run induce_discover: [accepted"),
+        "{negative_out}"
+    );
+    let log = fs::read_to_string(negative_store.join("events.log")).expect("event log");
+    assert!(!log.lines().any(|line| line.starts_with("law\t")));
+
+    let invalid_store = fresh_store("induction-invalid");
+    let invalid = run(&invalid_store, &["tests/induction/invalid.es"]);
+    let invalid_out = text(&invalid);
+    assert!(invalid.status.success(), "{invalid_out}");
+    assert_eq!(
+        invalid_out
+            .lines()
+            .filter(|line| *line == "run induce_eval: none")
+            .count(),
+        3,
+        "{invalid_out}"
+    );
+    let _ = fs::remove_dir_all(&negative_store);
+    let _ = fs::remove_dir_all(&invalid_store);
+}
+
+#[test]
+fn expression_induction_held_out_failure_does_not_change_the_fit() {
+    let store = fresh_store("induction-held-out-refusal");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let library = root.join("lib/induce.es");
+    let source = include_str!("induction/multi.es")
+        .replace(
+            "use \"../../lib/induce.es\"",
+            &format!("use \"{}\"", library.display()),
+        )
+        .replace("y = 2.110000 kg/kg", "y = 9.000000 kg/kg")
+        .replace("y = 1.610000 kg/kg", "y = 9.000000 kg/kg")
+        .replace("y = 2.950000 kg/kg", "y = 9.000000 kg/kg")
+        .replace("y = 2.050000 kg/kg", "y = 9.000000 kg/kg");
+    let output = run_temp(&store, "induction-held-out-refusal", &source);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert!(
+        out.contains("run induce_discover: [held-out refusal"),
+        "{out}"
+    );
+    // The training-only fit remains the same even when every reserved target is
+    // changed. Held-out data is a final gate, not a model-selection input.
+    assert!(
+        out.contains("[[const], [var, x], [var, z]]")
+            && out.contains("[1.199376, 0.799487, 0.301943]"),
+        "{out}"
+    );
+    assert!(!out.contains("run induce_discover: [accepted"), "{out}");
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn isolated_induction_enforces_view_and_replays_model() {
+    let store = fresh_store("induction-isolated");
+    let output = run(&store, &["tests/induction/isolated.es"]);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert!(out.contains("isolated induce_train: [accepted"), "{out}");
+    assert!(out.contains("[1.199376, 0.799487, 0.301943]"), "{out}");
+    assert!(
+        out.contains("admitted: model linear_multi_isolated"),
+        "{out}"
+    );
+    assert!(
+        out.contains("run induce_promote_isolated: [promotion, true"),
+        "{out}"
+    );
+    let log = fs::read_to_string(store.join("events.log")).expect("event log");
+    assert!(log
+        .lines()
+        .any(|line| line.starts_with("model\tlinear_multi_isolated\t")));
+
+    let reader = run_temp(
+        &store,
+        "isolated-model-reader",
+        "mind reader\nmodels\nend\n",
+    );
+    let reader_out = text(&reader);
+    assert!(reader.status.success(), "{reader_out}");
+    assert!(
+        reader_out.contains("model linear_multi_isolated: target y"),
+        "{reader_out}"
+    );
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn isolated_induction_negative_control_admits_nothing() {
+    let store = fresh_store("induction-isolated-negative");
+    let output = run(&store, &["tests/induction/isolated_negative.es"]);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert!(
+        out.contains("isolated induce_train: [no admissible candidate"),
+        "{out}"
+    );
+    assert!(
+        out.contains("run induce_promote_isolated: [no admissible candidate"),
+        "{out}"
+    );
+    let log = fs::read_to_string(store.join("events.log")).expect("event log");
+    assert!(!log.lines().any(|line| line.starts_with("model\t")));
+    assert!(!log.lines().any(|line| line.starts_with("law\t")));
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn isolated_training_cannot_read_reserved_observations() {
+    let store = fresh_store("induction-isolated-leak");
+    let source = r#"mind isolated_leak
+observe a: x = 1 kg/kg, y = 3 kg/kg
+observe b: x = 2 kg/kg, y = 5 kg/kg
+observe h: x = 5 kg/kg, y = 999 kg/kg
+def leak()
+  return observations(["x", "y"])
+end
+def authorize(value)
+  return value
+end
+run_isolated ["a", "b"] leak() then authorize()
+end
+"#;
+    let output = run_temp(&store, "induction-isolated-leak", source);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    let isolated = out
+        .lines()
+        .find(|line| line.starts_with("isolated leak:"))
+        .expect("the isolated result must be printed");
+    assert!(
+        isolated.contains("[a,") && isolated.contains("[b,"),
+        "{isolated}"
+    );
+    assert!(
+        !isolated.contains('h') && !isolated.contains("999"),
+        "{isolated}"
+    );
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn isolated_training_cannot_call_admission_builtins() {
+    let store = fresh_store("induction-isolated-forbidden");
+    let source = r#"mind isolated_forbidden
+observe a: x = 1 kg/kg, y = 3 kg/kg
+observe b: x = 2 kg/kg, y = 5 kg/kg
+observe c: x = 3 kg/kg, y = 7 kg/kg
+observe d: x = 4 kg/kg, y = 9 kg/kg
+observe h: x = 5 kg/kg, y = 11 kg/kg
+def leak()
+  return admit_model("bad", "y", ["x"], [["const"]], [2.0], ["a", "b", "c", "d"], ["h"], 0.02, 0.02)
+end
+def authorize(value)
+  return value
+end
+run_isolated ["a", "b", "c", "d"] leak() then authorize()
+end
+"#;
+    let output = run_temp(&store, "induction-isolated-forbidden", source);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("builtin 'admit_model' is not available in an isolated observation view"),
+        "{out}"
+    );
+    let log = fs::read_to_string(store.join("events.log")).expect("event log");
+    assert!(!log.lines().any(|line| line.starts_with("model\tbad\t")));
+    assert!(!out.contains("admitted: model bad"), "{out}");
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn isolated_held_out_mutation_does_not_change_training_fit() {
+    let store = fresh_store("induction-isolated-held-out-refusal");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let library = root.join("lib/induce.es");
+    let source = include_str!("induction/isolated.es")
+        .replace(
+            "use \"../../lib/induce.es\"",
+            &format!("use \"{}\"", library.display()),
+        )
+        .replace("y = 2.110000 kg/kg", "y = 9.000000 kg/kg")
+        .replace("y = 1.610000 kg/kg", "y = 9.000000 kg/kg")
+        .replace("y = 2.950000 kg/kg", "y = 9.000000 kg/kg")
+        .replace("y = 2.050000 kg/kg", "y = 9.000000 kg/kg");
+    let output = run_temp(&store, "induction-isolated-held-out-refusal", &source);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    let isolated = out
+        .lines()
+        .find(|line| line.starts_with("isolated induce_train:"))
+        .expect("the training result must be printed");
+    assert!(
+        isolated.contains("[1.199376, 0.799487, 0.301943]"),
+        "{isolated}"
+    );
+    assert!(
+        out.contains("run induce_promote_isolated: [held-out refusal"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("admitted: model linear_multi_isolated"),
+        "{out}"
+    );
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn admitted_models_replay_and_are_listed() {
+    let store = fresh_store("induction-promote");
+    let output = run(&store, &["tests/induction/promote.es"]);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert!(out.contains("admitted: model linear_multi"), "{out}");
+    assert!(
+        out.contains("run induce_discover_admit: [promotion, true"),
+        "{out}"
+    );
+    let log = fs::read_to_string(store.join("events.log")).expect("event log");
+    assert!(log
+        .lines()
+        .any(|line| line.starts_with("model\tlinear_multi\t")));
+
+    let reader = run_temp(&store, "model-reader", "mind reader\nmodels\nend\n");
+    let reader_out = text(&reader);
+    assert!(reader.status.success(), "{reader_out}");
+    assert!(
+        reader_out.contains("model linear_multi: target y"),
+        "{reader_out}"
+    );
+    assert!(
+        reader_out.contains("held-out [ah1, ah2, bh1, bh2]"),
+        "{reader_out}"
+    );
+    let _ = fs::remove_dir_all(&store);
+}
+
+#[test]
+fn model_gate_refuses_a_false_candidate_without_admitting_it() {
+    let store = fresh_store("induction-reject");
+    let source = "mind reject_model\n\
+         observe a: x = 1 kg/kg, y = 3 kg/kg\n\
+         observe b: x = 2 kg/kg, y = 5 kg/kg\n\
+         observe c: x = 3 kg/kg, y = 7 kg/kg\n\
+         observe d: x = 4 kg/kg, y = 9 kg/kg\n\
+         observe h: x = 5 kg/kg, y = 11 kg/kg\n\
+         def reject_model()\n\
+           return admit_model(\"bad\", \"y\", [\"x\"], [[\"const\"], [\"var\", \"x\"]], [1.0, 99.0], [\"a\", \"b\", \"c\", \"d\"], [\"h\"], 0.02, 0.02)\n\
+         end\n\
+         run reject_model()\n\
+         end\n";
+    let output = run_temp(&store, "induction-reject", source);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(out.contains("model bad: training error exceeds"), "{out}");
+    assert!(
+        out.contains("training error exceeds the declared limit"),
+        "{out}"
+    );
+    let log = fs::read_to_string(store.join("events.log")).expect("event log");
+    assert!(!log.lines().any(|line| line.starts_with("model\tbad\t")));
+    assert!(log.lines().any(|line| line.starts_with("refused\t")));
+    let _ = fs::remove_dir_all(&store);
 }
 
 #[test]

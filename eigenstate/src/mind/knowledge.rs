@@ -12,6 +12,7 @@ use super::expr::{self, Expr};
 use super::fit::{Law, Observation};
 use super::lang::Function;
 use super::logic::{Arg, Atom};
+use super::model::Model;
 use super::units::{format_number, parse_magnitude, parse_unit_expr, Dims, Quantity};
 
 #[derive(Clone, Debug)]
@@ -93,6 +94,7 @@ pub struct Knowledge {
     forbidden: BTreeMap<String, String>,
     observations: BTreeMap<String, Observation>,
     laws: BTreeMap<String, Law>,
+    models: BTreeMap<String, Model>,
 }
 
 impl Knowledge {
@@ -251,6 +253,24 @@ impl Knowledge {
         self.observations.insert(id.to_owned(), observation);
     }
 
+    /// Build the disposable state for an isolated training call. Only `.es`
+    /// functions and the explicitly named observations are copied. In
+    /// particular, facts, rules, laws, models, beliefs, and every other
+    /// observation are absent from this view, so they cannot leak indirectly
+    /// through a knowledge builtin.
+    pub fn isolated_observation_view(&self, allowed: &BTreeSet<String>) -> Knowledge {
+        Knowledge {
+            functions: self.functions.clone(),
+            observations: self
+                .observations
+                .iter()
+                .filter(|(id, _)| allowed.contains(*id))
+                .map(|(id, observation)| (id.clone(), observation.clone()))
+                .collect(),
+            ..Knowledge::default()
+        }
+    }
+
     /// Observations that measure every one of `vars`, in id order.
     pub fn observations_with(&self, vars: &[String]) -> Vec<(&str, &Observation)> {
         self.observations
@@ -308,6 +328,22 @@ impl Knowledge {
             }
             None => Err(format!("law {key} is not admitted")),
         }
+    }
+
+    pub fn model(&self, id: &str) -> Option<&Model> {
+        self.models.get(id)
+    }
+
+    pub fn insert_model(&mut self, id: String, model: Model) {
+        self.models.insert(id, model);
+    }
+
+    /// Admitted executable models in id order.
+    pub fn models(&self) -> Vec<(&str, &Model)> {
+        self.models
+            .iter()
+            .map(|(id, model)| (id.as_str(), model))
+            .collect()
     }
 
     /// The `.es` definition with this name, if one has been admitted.

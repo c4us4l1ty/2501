@@ -23,7 +23,7 @@ Non-normative examples live in `eigenstate/examples/mind/`. The tests in `eigens
 | Variable | identifier starting with an uppercase letter | `X`, `Prop` |
 | Constant | identifier starting with a lowercase letter or a digit | `copper`, `100` |
 
-Reserved words: `mind given revise define ask end fact rule query derive use forbid explain`. Unit names are also reserved as quantity names.
+Reserved words: `mind given revise define ask end fact rule query derive use forbid explain observe fit claim laws models run`. Unit names are also reserved as quantity names.
 
 Units: `kg g m km s min N J W`. A unit expression uses `*`, `/`, and integer `^`, for example `m/s^2`. A literal with a unit appears only in `given` and `revise`.
 
@@ -68,6 +68,34 @@ The fit searches exponents from -2 to 2. A `claim` may state any integer exponen
 
 An admitted law reports the largest disagreement among its observations, for example `largest disagreement 0.81%`. The mean is stored in full precision. A `claim` that restates the stored constant within 1% is treated as the same law, as described above. A `claim` beyond 1% is refused, and the refusal names the stored value.
 
+### Procedure evaluation (prototype)
+
+| Statement | Meaning |
+| --- | --- |
+| `run <name>(<literal>, ...)` | Invoke an admitted `.es` definition with literal arguments and print its returned value. Arguments may be nested lists of literals; top-level expressions and variables are not evaluated. |
+| `run_isolated ["id", ...] <name>(<literal>, ...) then <continuation>(<literal>, ...)` | Run a training procedure with only the named observations, then pass its result as the continuation's first argument under the ordinary authorized capabilities. |
+
+`run` is generic Eigenstate procedure invocation, not an admission operation by itself. The procedure must already be admitted; an unknown name is refused. A `run` does not write an evaluation record or admit its return value as a model, fact, or law. A procedure may explicitly call an admission builtin such as `admit_model`; that is a separate admission operation with its own log record and refusal accounting. Any admission refusal made inside the procedure still counts as a refusal, and a non-finite numeric result is an error. Each `run` also prints an abstract erasure event/bit count; its encoding and limitations are specified in [`THERMODYNAMIC-COST.md`](THERMODYNAMIC-COST.md), and it is not a physical energy measurement.
+
+`run_isolated` has the form `run_isolated ["train_id", ...] training(...) then continuation(...)`. The first phase receives a disposable knowledge view containing only admitted `.es` functions and the listed observations. Its `observations()` result is filtered to those ids, and only list/math builtins plus `observations` are available; facts, rules, matching, admission, law/model admission, and other knowledge-exposing builtins are runtime errors in this phase. The original knowledge is not changed by the training phase. The returned value becomes argument zero of the continuation, which runs with the full ordinary capabilities and is therefore an explicit authorization to inspect reserved evidence or admit a model. The statement prints both results and their combined erasure count; it writes no evaluation record itself. Fuel, allocation, and erasure budgets are shared across the phases rather than reset.
+
+The boundary covers procedure execution. A `use` statement still executes a library's top-level statements in the ordinary program context before `run_isolated`; side-effecting library admission requires separate review, and strict benchmarks should use definition-only libraries or a future governed loader.
+
+`lib/model.es` provides a restricted RK4 damped-oscillator `simulate` procedure and an `evaluate` procedure. The latter accepts observation ids and trajectory indices, so selected held-out records can be evaluated without using them for fitting. Its numeric arguments are SI values; `run` itself does not check parameter units. These fixtures demonstrate an explicitly parameterized evaluator, not blind discovery or general model admission.
+
+### Executable models (S4a prototype)
+
+| Statement or builtin | Meaning |
+| --- | --- |
+| `models` | List admitted executable models and their cited evidence and provenance; print `models: none admitted` when empty. |
+| `admit_model(id, target, inputs, features, coefficients, training_ids, held_out_ids, train_limit, held_limit)` | Offer one executable model to the kernel gate from inside an admitted `.es` procedure. It returns `true` on admission and `false` on a recorded refusal. |
+
+The feature argument is a nonempty list of feature ASTs, and `coefficients` has one finite number per feature. The supported AST forms are `["const"]`, `["var", name]`, `["pow", expression, integer]`, `["exp", expression]`, `["log", expression]`, `["sqrt", expression]`, `["neg", expression]`, and binary `["add", a, b]`, `["sub", a, b]`, `["mul", a, b]`, or `["div", a, b]`. Powers are limited to -16 through 16. Invalid math domains, overflow, and division by zero produce `none` during candidate evaluation and make the model inadmissible.
+
+The gate requires unique model and evidence ids, disjoint training and held-out sets, at least four training records and a residual degree of freedom, finite values, and maximum absolute relative error plus RMSE within the two declared limits on both evidence sets. **The S4a gate accepts dimensionless observations only.** It does not infer physical dimensions for composed expressions.
+
+`lib/induce.es` is the `.es` proposal and fitting implementation. `run induce_discover(...)` is output-only. The separate `run induce_discover_admit(...)` wrapper explicitly offers its selected candidate to `admit_model`; ordinary evaluation never promotes a model. The isolated protocol instead uses `induce_train(...)` under `run_isolated`, followed by `induce_promote_isolated(...)` as the authorized continuation. The latter re-evaluates the exact candidate and never refits or selects another one before calling `admit_model`. A `model` log record contains the AST, coefficients, evidence ids, limits, and provenance. Replay repeats the semantic evidence check and refuses duplicate ids. Model retraction and rollback are not yet implemented. See [`EXPRESSION-INDUCTION.md`](EXPRESSION-INDUCTION.md) for the benchmark protocol, measured results, and limits.
+
 ### Relations and inference
 
 | Statement | Meaning |
@@ -79,7 +107,7 @@ An admitted law reports the largest disagreement among its observations, for exa
 | `query <atom>, <atom>, ...` | Print every answer, with the proof of each premise. |
 | `explain <atom>` | Print the proof of an admitted ground atom. |
 | `derive <N>` | Run at most N forward-chaining rounds, with `1 <= N <= 1000`. |
-| `use "<path>"` | Run a library file, with the path relative to the file that names it. Nesting is at most 8 levels. |
+| `use "<path>"` | Run a library file, with the path relative to the file that names it. Nesting is at most 8 levels. Top-level library statements execute in the ordinary program context, not inside a later `run_isolated` view. |
 
 **Rules.** The separator is a space, then `if`, then a space (`" if "`). Every head variable must appear in the body. This is the safety condition. It keeps the set of possible facts finite, because a rule can introduce no constant that is not already in some fact. Rule names are unique. A rule's text is fixed once admitted.
 
@@ -125,7 +153,7 @@ end
 | `for name in <expr>` ... `end` | Repeat for each item of a list. The name is bound in this call. |
 | `<expr>` | Evaluate for effect, such as `admit(...)`. |
 
-**Expressions.** Text in double quotes is a symbol. Integers are written in plain digits. `true`, `false`, and `none` are literals. `[a, b]` is a list, and `name(args)` is a call. The operators are `not` (applied first), `+ - * /`, the comparisons `==` and `!=` on any two values, and `and` / `or` on booleans. `+ - *` on two integers give an integer. `/` always gives a number, and mixing a number with an integer gives a number. Division by zero is a runtime error. Multiplication binds tighter than addition, and comparison binds tighter than `and`, which binds tighter than `or`. Parentheses group. A number has a decimal point with a digit after it, as in `1.0`.
+**Expressions.** Text in double quotes is a symbol. Integers are written in plain digits. `true`, `false`, and `none` are literals. `[a, b]` is a list, and `name(args)` is a call. The operators are `not` (applied first), `+ - * /`, equality `==` and inequality `!=` on any two values, ordered numeric comparisons `<`, `<=`, `>`, and `>=`, and `and` / `or` on booleans. Integers and numbers compare numerically across representations, so `0 == 0.0` is true. `+ - *` on two integers give an integer. `/` always gives a number, and mixing a number with an integer gives a number. Division by zero is a runtime error. Multiplication binds tighter than addition, and comparison binds tighter than `and`, which binds tighter than `or`. Parentheses group. A number has a decimal point with a digit after it, as in `1.0`.
 
 **Values.** A symbol, an integer, a number, a boolean, `none`, or a list. A term is a list of symbols: the predicate, then the arguments. A variable, in a term given to `match` or `apply`, is a symbol whose first letter is uppercase. A substitution is a list of `["Variable", "value"]` pairs.
 
@@ -140,15 +168,20 @@ end
 | `apply(term, subst)` | Replace bound variables in a term. |
 | `admit(term, rule, premises)` | Offer a derived fact to the gate. Returns `"admitted"`, `"known"` (already admitted), or `"refused"`. |
 | `range(n)` | `[0, ..., n-1]`, for `n` up to 100000. |
-| `pow(number, k)` | A number raised to an integer power from -16 to 16. |
-| `observations(names)` | Each observation that measures every name, as `[id, [[name, value], ...]]`, with values in SI units. |
+| `pow(number, k)` | A number raised to an integer power from -16 to 16. Non-finite results are rejected by callers that require finite candidates. |
+| `abs(number)`, `min(a, b)`, `max(a, b)` | Numeric absolute value and bounds. |
+| `sqrt(number)`, `exp(number)`, `log(number)` | Math functions. Invalid domains and non-finite results return `none`, allowing candidate rejection without a runtime abort. |
+| `is_finite(value)` | True only for a finite integer or number. |
+| `observations(names)` | Each observation that measures every name, as `[id, [[name, value], ...]]`, with values in SI units. In an isolated training phase, only the statement's named ids are returned. |
 | `admit_law(target, inputs, exponents, constant)` | Offer a law to the gate. Returns `true` if the law is admitted or already admitted with this constant, and `false` if it is refused. |
+| `admit_model(...)` | Offer the normalized executable model described above to its gate. |
 | `len(list)`, `item(list, i)`, `tail(list)` | List size, indexed item (from 0), and everything after the first item. |
+| `replace(list, i, value)` | Return a copy with the item at index `i` replaced; an out-of-range index is a runtime error. |
 | `append(list, x)`, `concat(a, b)` | Add one item, or join two lists. `set name = append(name, x)` pushes in place, so accumulating in a loop is linear. |
 
-**Runtime errors.** A type mismatch, a `set` of an unbound name, an out-of-range `item`, or an unknown name inside a definition is a runtime error. It stops the run with an error message and exit code 1. Statements that already ran stay admitted, and the run does not continue. This is different from a refusal, which records a reason and carries on.
+**Runtime errors.** A type mismatch, a `set` of an unbound name, an out-of-range `item` or `replace`, or an unknown name inside a definition is a runtime error. It stops the run with an error message and exit code 1. Statements that already ran stay admitted, and the run does not continue. This is different from a refusal, which records a reason and carries on.
 
-**Limits.** At most 64 nested calls. A call from a statement may take at most 5 million evaluation steps, and past that it is a runtime error. The in-place append takes fewer steps than the copying form would, so a loop that once reached the limit can now finish. Definitions cannot nest.
+**Limits.** At most 64 nested calls. A call from a statement may take at most 5 million evaluation steps, and past that it is a runtime error. A `run_isolated` continuation inherits the training phase's remaining fuel and allocation rather than receiving a fresh budget. The in-place append takes fewer steps than the copying form would, so a loop that once reached the limit can now finish. Definitions cannot nest.
 
 **Definitions are data.** A `def` is admitted once, with its text. Restating it is `unchanged`. A different body under the same name is refused, as with rules. The text is in the log, so a restart has the same definitions.
 
@@ -158,7 +191,7 @@ A statement is admitted, or it is refused with a reason. Admitted statements are
 
 Re-stating an admitted fact, rule, forbid, definition, or observation is reported as `unchanged`. It is not an error. A `claim` or `observe` that is refused exits 1. A `fit` that finds no admissible law exits 0, because the answer is valid.
 
-A statement that exceeds a resource limit stops with an error and exits 1. The limits are 5,000,000 evaluation steps and call depth 64 per statement, `range` up to 100,000, at most 1000 derive rounds, and 20,000,000 list nodes built or passed per statement. The list budget stops a program that would otherwise exhaust memory, which before it aborted the process. Unit and dimension exponents that overflow the 32-bit range are refused. A given value must be finite, so `0 km^2147483647` is refused.
+A statement that exceeds a resource limit stops with an error and exits 1. The limits are 5,000,000 evaluation steps and call depth 64 per statement, `range` up to 100,000, at most 1000 derive rounds, and 20,000,000 list nodes built or passed per statement. For `run_isolated`, the fuel and list-node budgets are shared by the training and continuation phases. The list budget stops a program that would otherwise exhaust memory, which before it aborted the process. Unit and dimension exponents that overflow the 32-bit range are refused. A given value must be finite, so `0 km^2147483647` is refused.
 
 ## 6. The admission gate
 
@@ -202,12 +235,13 @@ So the last digest covers every record and the header. On load, each record's di
 | `rule` | name, rule text, provenance | yes |
 | `def` | name, escaped definition text, provenance | yes |
 | `derived` | predicate, arguments, rule name, premise keys joined by `;` | yes |
-| `observe` | id, escaped measurement text, provenance | yes |
+| `observe` | id, escaped measurement text, provenance | yes; duplicate observation ids are refused |
+| `model` | id, target, inputs, feature literal, coefficients, training ids, held-out ids, error limits, provenance | yes; predictions and both error gates are re-checked, and duplicate ids are refused |
 | `law` | key, target, inputs, exponents, constant, evidence ids, provenance | yes; re-checked against its cited evidence |
 | `contradicted` | law key, observation id, provenance | yes |
 | `refused` | provenance, statement text, reason | no |
 
-Provenance is `path:line`. The escaped definition text stores newlines and tabs as `\n` and `\t`, and backslashes as `\\`. Replay re-checks every constraint. A log that admits a forbidden atom, or a derived fact without its premises, is rejected at load. The derived check is the same proof check as admission (`verify_derivation`), so a recomputed digest cannot make an unproved fact load.
+Provenance is `path:line`. The escaped definition text stores newlines and tabs as `\n` and `\t`, and backslashes as `\\`. Replay re-checks every constraint. A log that admits a forbidden atom, a derived fact without its premises, or a model that fails its cited evidence is rejected at load. The derived check is the same proof check as admission (`verify_derivation`), and the model check is the same semantic gate used at admission, so a recomputed digest cannot make an unproved fact or false model load.
 
 ## 8. Proof
 
@@ -225,4 +259,4 @@ Each derived fact stores its rule name and the keys of its premises, in goal ord
 
 ## 9. Not in v0
 
-Quoted text inside atoms, arithmetic in atoms, negation as failure, procedures beyond definitions, and any input language. Laws beyond integer power laws with exponents from -2 to 2, noise models, and retraction by revision are also not in v0. The later stages are in [`2501-SUBSTRATE.md`](2501-SUBSTRATE.md) §5.
+Quoted text inside atoms, arithmetic in atoms, negation as failure, procedures beyond definitions, and any input language. Laws beyond integer power laws with exponents from -2 to 2, noise models, and retraction by revision are also not in v0. Executable models are restricted to the dimensionless S4a feature grammar and have no retraction or rollback yet; general blind discovery and dimensioned model composition remain later stages in [`2501-SUBSTRATE.md`](2501-SUBSTRATE.md) §5.

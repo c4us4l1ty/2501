@@ -34,6 +34,10 @@ impl Value {
 pub enum BinOp {
     Eq,
     Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
     And,
     Or,
     Add,
@@ -159,11 +163,15 @@ fn tokenize(text: &str) -> Result<Vec<Tok>, String> {
             index = end + 1;
         } else {
             let two: String = chars[index..(index + 2).min(chars.len())].iter().collect();
-            if two == "==" {
-                out.push(Tok::Punct("=="));
-                index += 2;
-            } else if two == "!=" {
-                out.push(Tok::Punct("!="));
+            let comparison = match two.as_str() {
+                "==" => Some("=="),
+                "!=" => Some("!="),
+                "<=" => Some("<="),
+                ">=" => Some(">="),
+                _ => None,
+            };
+            if let Some(punct) = comparison {
+                out.push(Tok::Punct(punct));
                 index += 2;
             } else {
                 let punct = match character {
@@ -177,6 +185,8 @@ fn tokenize(text: &str) -> Result<Vec<Tok>, String> {
                     '-' => "-",
                     '*' => "*",
                     '/' => "/",
+                    '<' => "<",
+                    '>' => ">",
                     other => return Err(format!("unexpected character '{other}'")),
                 };
                 out.push(Tok::Punct(punct));
@@ -277,16 +287,26 @@ impl Parser {
     }
 
     fn cmp_expr(&mut self) -> Result<Expr, String> {
-        let left = self.add_expr()?;
-        let op = if self.eat_punct("==") {
-            BinOp::Eq
-        } else if self.eat_punct("!=") {
-            BinOp::Ne
-        } else {
-            return Ok(left);
-        };
-        let right = self.add_expr()?;
-        Ok(Expr::Bin(op, Box::new(left), Box::new(right)))
+        let mut left = self.add_expr()?;
+        loop {
+            let op = if self.eat_punct("==") {
+                BinOp::Eq
+            } else if self.eat_punct("!=") {
+                BinOp::Ne
+            } else if self.eat_punct("<=") {
+                BinOp::Le
+            } else if self.eat_punct(">=") {
+                BinOp::Ge
+            } else if self.eat_punct("<") {
+                BinOp::Lt
+            } else if self.eat_punct(">") {
+                BinOp::Gt
+            } else {
+                return Ok(left);
+            };
+            let right = self.add_expr()?;
+            left = Expr::Bin(op, Box::new(left), Box::new(right));
+        }
     }
 
     fn add_expr(&mut self) -> Result<Expr, String> {
@@ -493,6 +513,110 @@ fn expect_end(lines: &[Line], pos: &mut usize, opener: usize) -> Result<(), Stri
 
 fn is_word(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// A procedure invocation whose arguments are literal values. The training
+/// and continuation invocations of `run_isolated` use the same representation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IsolatedInvocation {
+    pub training_ids: Vec<String>,
+    pub training: (String, Vec<Value>),
+    pub continuation: (String, Vec<Value>),
+}
+
+impl Parser {
+    fn invocation(&mut self) -> Result<(String, Vec<Value>), String> {
+        let name = match self.advance() {
+            Some(Tok::Word(word))
+                if is_word(&word)
+                    && !RESERVED.contains(&word.as_str())
+                    && word.starts_with(|c: char| c.is_ascii_lowercase()) =>
+            {
+                word
+            }
+            _ => return Err("expected a lowercase procedure name".to_owned()),
+        };
+        self.expect_punct("(")?;
+        let mut args = Vec::new();
+        if !self.eat_punct(")") {
+            loop {
+                let expr = self.or_expr()?;
+                args.push(literal_value(&expr)?);
+                if self.eat_punct(")") {
+                    break;
+                }
+                self.expect_punct(",")?;
+            }
+        }
+        Ok((name, args))
+    }
+}
+
+/// Parses a procedure invocation used by the top-level `run` statement.
+/// Arguments are literal values or lists of literal values; they are not
+/// evaluated in an environment because a mind program has no local scope.
+pub fn parse_invocation(text: &str) -> Result<(String, Vec<Value>), String> {
+    let mut parser = Parser::new(tokenize(text)?);
+    let invocation = parser.invocation()?;
+    parser.finish()?;
+    Ok(invocation)
+}
+
+/// Parses `["training", "ids"] train(...) then authorize(...)`.
+///
+/// The continuation receives the training procedure's return value as its
+/// first argument. Keeping the two invocations in one statement makes the
+/// data boundary explicit without putting an induction algorithm in Rust.
+pub fn parse_isolated_invocation(text: &str) -> Result<IsolatedInvocation, String> {
+    let mut parser = Parser::new(tokenize(text)?);
+    let ids = parser.or_expr()?;
+    let ids = literal_value(&ids)
+        .map_err(|error| error.replace("run arguments", "isolated training ids"))?;
+    let Value::List(ids) = ids else {
+        return Err("isolated training ids must be a list of names".to_owned());
+    };
+    let training_ids = ids
+        .into_iter()
+        .map(|value| match value {
+            Value::Sym(id) => Ok(id),
+            other => Err(format!(
+                "isolated training ids must be names, not {}",
+                other.kind()
+            )),
+        })
+        .collect::<Result<Vec<String>, String>>()?;
+    let training = parser.invocation()?;
+    parser.expect_word("then")?;
+    let continuation = parser.invocation()?;
+    parser.finish()?;
+    Ok(IsolatedInvocation {
+        training_ids,
+        training,
+        continuation,
+    })
+}
+
+fn literal_value(expr: &Expr) -> Result<Value, String> {
+    match expr {
+        Expr::Lit(value) => Ok(value.clone()),
+        Expr::List(items) => {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(literal_value(item)?);
+            }
+            Ok(Value::List(values))
+        }
+        _ => Err("run arguments must be literal values or lists of literals".to_owned()),
+    }
+}
+
+/// Parses one literal value, including nested lists. This is used for the
+/// serializable feature expressions in admitted model records.
+pub fn parse_literal(text: &str) -> Result<Value, String> {
+    let mut parser = Parser::new(tokenize(text)?);
+    let expr = parser.or_expr()?;
+    parser.finish()?;
+    literal_value(&expr).map_err(|error| error.replace("run arguments", "literal value"))
 }
 
 /// Parses one definition: `def name(params)`, its body, and a final `end`.

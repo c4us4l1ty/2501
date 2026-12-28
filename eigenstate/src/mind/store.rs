@@ -14,6 +14,7 @@ use super::fit::{check_law, law_key, Law, Observation};
 use super::knowledge::{Belief, Definition, Fact, Knowledge, Origin, RuleDef};
 use super::lang::{self, Value};
 use super::logic;
+use super::model::{self, Model};
 use super::sha256;
 
 /// The first line of every log. Version 1 chains each record to the one before
@@ -336,9 +337,46 @@ fn replay_record(knowledge: &mut Knowledge, line: &str) -> Result<(), String> {
             Ok(())
         }
         ["observe", id, escaped, provenance] => {
+            if knowledge.observation(id).is_some() {
+                return Err(format!("duplicate observation record {id}"));
+            }
             let source = unescape(escaped)?;
             let observation = super::parse_observation(&source, provenance)?;
             knowledge.insert_observation(id, observation);
+            Ok(())
+        }
+        ["model", id, target, inputs_csv, escaped_features, coefficients_csv, training_csv, held_csv, train_limit, held_limit, provenance] =>
+        {
+            let features = lang::parse_literal(&unescape(escaped_features)?)?;
+            let inputs = model::name_list(inputs_csv)?;
+            let coefficients = model::parse_coefficients(coefficients_csv)?;
+            let training = model::name_list(training_csv)?;
+            let held_out = model::name_list(held_csv)?;
+            let train_limit = train_limit
+                .parse::<f64>()
+                .map_err(|_| format!("model record {id} has a bad training limit"))?;
+            let held_limit = held_limit
+                .parse::<f64>()
+                .map_err(|_| format!("model record {id} has a bad held-out limit"))?;
+            let candidate = Model {
+                id: (*id).to_owned(),
+                target: (*target).to_owned(),
+                inputs,
+                features,
+                coefficients,
+                training,
+                held_out,
+                train_limit,
+                held_limit,
+                provenance: (*provenance).to_owned(),
+            };
+            // A recomputed hash does not make an incompatible model valid.
+            if knowledge.model(id).is_some() {
+                return Err(format!("duplicate model record {id}"));
+            }
+            model::verify_model(knowledge, &candidate)
+                .map_err(|reason| format!("model record {id} fails its evidence: {reason}"))?;
+            knowledge.insert_model((*id).to_owned(), candidate);
             Ok(())
         }
         ["law", key, target, inputs_csv, exponents_csv, constant, evidence_csv, provenance] => {
@@ -645,6 +683,100 @@ mod tests {
             .err()
             .unwrap_or_else(|| panic!("the forged proof is refused"));
         assert!(error.contains("fails its proof"), "{error}");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_forged_model_with_valid_digest_fails_its_evidence() {
+        let directory = fresh("forged-model");
+        let store = Store::open(&directory).expect("open");
+        for (id, x, y) in [
+            ("a", 1.0, 3.0),
+            ("b", 2.0, 5.0),
+            ("c", 3.0, 7.0),
+            ("d", 4.0, 9.0),
+            ("h", 5.0, 11.0),
+        ] {
+            let source = format!("x = {x} kg/kg, y = {y} kg/kg");
+            store
+                .append(&["observe", id, &source, "test:observation"])
+                .expect("append observation");
+        }
+        // The digest is valid because Store::append computed it. The model is
+        // nevertheless false: its second coefficient is 99 instead of 2.
+        store
+            .append(&[
+                "model",
+                "bad",
+                "y",
+                "x",
+                "[[\"const\"], [\"var\", \"x\"]]",
+                "1.0,99.0",
+                "a,b,c,d",
+                "h",
+                "0.02",
+                "0.02",
+                "test:model",
+            ])
+            .expect("append forged model");
+        let error = store
+            .load()
+            .err()
+            .unwrap_or_else(|| panic!("the forged model is refused"));
+        assert!(error.contains("fails its evidence"), "{error}");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn duplicate_observation_records_are_refused_on_replay() {
+        let directory = fresh("duplicate-observation");
+        let store = Store::open(&directory).expect("open");
+        let record = [
+            "observe",
+            "a",
+            "x = 1 kg/kg, y = 2 kg/kg",
+            "test:observation",
+        ];
+        store.append(&record).expect("append first observation");
+        store.append(&record).expect("append duplicate observation");
+        let error = store
+            .load()
+            .err()
+            .unwrap_or_else(|| panic!("the duplicate observation is refused"));
+        assert!(error.contains("duplicate observation record a"), "{error}");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn duplicate_model_records_are_refused_on_replay() {
+        let directory = fresh("duplicate-model");
+        let store = Store::open(&directory).expect("open");
+        for (id, x) in [("a", 1.0), ("b", 2.0), ("c", 3.0), ("d", 4.0), ("h", 5.0)] {
+            let source = format!("x = {x} kg/kg, y = 2 kg/kg");
+            store
+                .append(&["observe", id, &source, "test:observation"])
+                .expect("append observation");
+        }
+        let record = [
+            "model",
+            "constant",
+            "y",
+            "x",
+            "[[\"const\"]]",
+            "2.0",
+            "a,b,c,d",
+            "h",
+            "0.02",
+            "0.02",
+            "test:model",
+        ];
+        store.append(&record).expect("append first model");
+        store.append(&record).expect("append duplicate model");
+        let error = store
+            .load()
+            .err()
+            .unwrap_or_else(|| panic!("the duplicate model is refused"));
+        assert!(error.contains("duplicate model record constant"), "{error}");
         let _ = fs::remove_dir_all(&directory);
     }
 
